@@ -8,15 +8,23 @@ const DICTS = {
   "en-US": enUS,
 };
 
+export type I18nDict = {
+  [K in keyof typeof zhCN]: (typeof zhCN)[K] extends (...args: infer A) => string
+    ? (...args: A) => string
+    : (typeof zhCN)[K] extends Record<string, unknown>
+      ? (typeof zhCN)[K]
+      : string;
+};
+
 interface I18nContextValue {
   lang: Language;
-  t: (typeof zhCN) | (typeof enUS);
+  t: I18nDict;
   setLang: (lang: Language) => void;
 }
 
 const I18nContext = createContext<I18nContextValue>({
   lang: "zh-CN",
-  t: zhCN,
+  t: zhCN as unknown as I18nDict,
   setLang: () => {},
 });
 
@@ -27,7 +35,11 @@ export const I18nProvider: React.FC<{
 }> = ({ lang, onChangeLang, children }) => {
   return (
     <I18nContext.Provider
-      value={{ lang, t: DICTS[lang] ?? zhCN, setLang: onChangeLang }}
+      value={{
+        lang,
+        t: (DICTS[lang] ?? zhCN) as unknown as I18nDict,
+        setLang: onChangeLang,
+      }}
     >
       {children}
     </I18nContext.Provider>

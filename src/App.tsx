@@ -53,8 +53,8 @@ const SentinelAppInner: React.FC<{
   aiLoading: boolean;
   initialMode: "minimal" | "detail";
   onSaveSettings: (input: SaveSettingsInput) => Promise<void>;
-  onCleanupOlderThan: (days: number) => Promise<void>;
-  onClearAllSnapshots: () => Promise<void>;
+  onCleanupOlderThan: (days: number) => Promise<number>;
+  onClearAllSnapshots: () => Promise<number>;
   onCompareSnapshots: (baseId: string, targetId: string) => Promise<void>;
   onRunDiagnosis: (opts?: { baseId?: string | null; targetId?: string | null; focusAppId?: string | null }) => Promise<void>;
   onPauseFamily: (familyId: string) => Promise<void>;
@@ -78,14 +78,25 @@ const SentinelAppInner: React.FC<{
   onResumeFamily,
   onTerminatePid,
 }) => {
-  const { t, lang, setLang } = useI18n();
+  const { lang, setLang } = useI18n();
+  const [uiTheme, setUiTheme] = useState<ThemePreference>(settings.theme);
+  const [uiLang, setUiLang] = useState<Language>(settings.language);
   const [mode, setMode] = useState<"minimal" | "detail">(initialMode);
   const [detailTab, setDetailTab] = useState<DetailTab>("macro");
   const [drawer, setDrawer] = useState<MinimalDrawerTab | null>(null);
   const [selectedAppId, setSelectedAppId] = useState<string>(telemetry.apps[0]?.id ?? "");
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const resolvedTheme = resolveTheme(settings.theme);
+  const { t } = useI18n();
+  const resolvedTheme = resolveTheme(uiTheme);
+
+  useEffect(() => {
+    setUiTheme(settings.theme);
+  }, [settings.theme]);
+
+  useEffect(() => {
+    setUiLang(settings.language);
+  }, [settings.language]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", resolvedTheme);
@@ -99,8 +110,11 @@ const SentinelAppInner: React.FC<{
 
   const showToast = (m: string) => setToastMsg(m);
 
-  const handleUpdateTheme = async (next: ThemePreference) => {
-    await onSaveSettings({
+  // Live-apply theme & language immediately without clobbering unsaved Settings form edits
+  const handleUpdateTheme = (next: ThemePreference) => {
+    document.documentElement.setAttribute("data-theme", next === "system" ? resolveTheme("system") : next);
+    setUiTheme(next);
+    void api.saveSettings({
       provider: settings.provider,
       baseUrl: settings.baseUrl,
       model: settings.model,
@@ -110,13 +124,14 @@ const SentinelAppInner: React.FC<{
       maxRetentionDays: settings.maxRetentionDays,
       marathonThresholdMins: settings.marathonThresholdMins,
       theme: next,
-      language: settings.language,
+      language: uiLang,
     });
   };
 
-  const handleUpdateLang = async (next: Language) => {
+  const handleUpdateLang = (next: Language) => {
     setLang(next);
-    await onSaveSettings({
+    setUiLang(next);
+    void api.saveSettings({
       provider: settings.provider,
       baseUrl: settings.baseUrl,
       model: settings.model,
@@ -125,7 +140,7 @@ const SentinelAppInner: React.FC<{
       autoCaptureSpikes: settings.autoCaptureSpikes,
       maxRetentionDays: settings.maxRetentionDays,
       marathonThresholdMins: settings.marathonThresholdMins,
-      theme: settings.theme,
+      theme: uiTheme,
       language: next,
     });
   };
@@ -384,12 +399,12 @@ const SentinelAppInner: React.FC<{
             onChangeRetentionDays={handleQuickRetention}
             onCompare={onCompareSnapshots}
             onCleanupOlderThan={async (days) => {
-              await onCleanupOlderThan(days);
-              showToast(`${t.toast.cleanedPrefix}${days}${t.toast.cleanedDaysSuffix}`);
+              const removed = await onCleanupOlderThan(days);
+              showToast(t.toast.cleanedToast(days, removed));
             }}
             onClearAll={async () => {
-              await onClearAllSnapshots();
-              showToast(t.toast.clearedAll);
+              const removed = await onClearAllSnapshots();
+              showToast(t.toast.clearedAllToast(removed));
             }}
             onSendDiffToAi={async (baseId, targetId) => {
               setDetailTab("ai");
@@ -428,16 +443,18 @@ const SentinelAppInner: React.FC<{
             tempSource={telemetry.capabilities.tempSource}
             onSaveSettings={async (input) => {
               setLang(input.language);
+              setUiLang(input.language);
+              setUiTheme(input.theme);
               await onSaveSettings(input);
               showToast(t.toast.settingsSaved);
             }}
             onCleanup7d={async () => {
-              await onCleanupOlderThan(7);
-              showToast(t.toast.cleanedPrefix + "7" + t.toast.cleanedDaysSuffix);
+              const removed = await onCleanupOlderThan(7);
+              showToast(t.toast.cleanedToast(7, removed));
             }}
             onClearAll={async () => {
-              await onClearAllSnapshots();
-              showToast(t.toast.clearedAll);
+              const removed = await onClearAllSnapshots();
+              showToast(t.toast.clearedAllToast(removed));
             }}
           />
         )}
@@ -538,12 +555,14 @@ export const App: React.FC = () => {
           await refreshSnapshots();
         }}
         onCleanupOlderThan={async (days) => {
-          await api.cleanupSnapshotsOlderThan(days);
+          const removed = await api.cleanupSnapshotsOlderThan(days);
           await refreshSnapshots();
+          return removed;
         }}
         onClearAllSnapshots={async () => {
-          await api.clearAllSnapshots();
+          const removed = await api.clearAllSnapshots();
           await refreshSnapshots();
+          return removed;
         }}
         onCompareSnapshots={async (baseId, targetId) => {
           const d = await api.diffSnapshots(baseId, targetId);

@@ -82,12 +82,14 @@ pub fn build_redacted_payload(
             hot_children: app
                 .children
                 .iter()
-                .take(3)
+                .take(2)
                 .map(|c| {
+                    let clean_cmd = redact_sensitive(&c.cmd);
+                    let short_cmd: String = clean_cmd.chars().take(84).collect();
                     format!(
                         "PID {} {} (CPU {:.0}%, {:.1}GB)",
                         c.pid,
-                        redact_sensitive(&c.cmd),
+                        short_cmd,
                         c.cpu_pct,
                         c.memory_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
                     )

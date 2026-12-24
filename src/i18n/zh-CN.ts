@@ -149,11 +149,9 @@ export const zhCN = {
     paused: "已温和暂停，进度完整保留",
     resumed: "已恢复进程运行",
     terminated: "已精准结束目标进程",
-    cleanedPrefix: "已清理超过 ",
-    cleanedDaysSuffix: " 天的快照，共 ",
-    cleanedCountSuffix: " 条",
-    clearedAll: "已清空全部已保存快照（共 ",
-    clearedAllSuffix: " 条）",
+    cleanedToast: (days: number, count: number) =>
+      `已清理超过 ${days} 天的快照，共移除 ${count} 条`,
+    clearedAllToast: (count: number) => `已清空全部已保存快照（共 ${count} 条）`,
     settingsSaved: "模型与偏好设置已保存",
   },
 } as const;

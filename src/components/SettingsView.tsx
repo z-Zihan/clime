@@ -58,12 +58,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setProvider(settings.provider);
     setBaseUrl(settings.baseUrl);
     setModel(settings.model);
+  }, [settings.provider, settings.baseUrl, settings.model]);
+
+  useEffect(() => {
     setAutoMins(settings.autoSnapshotMinutes);
     setAutoSpikes(settings.autoCaptureSpikes);
     setMaxDays(settings.maxRetentionDays);
+  }, [settings.autoSnapshotMinutes, settings.autoCaptureSpikes, settings.maxRetentionDays]);
+
+  useEffect(() => {
     setTheme(settings.theme);
+  }, [settings.theme]);
+
+  useEffect(() => {
     setLanguage(settings.language);
-  }, [settings]);
+  }, [settings.language]);
 
   const handlePickProvider = (id: ProviderId) => {
     setProvider(id);

@@ -452,34 +452,53 @@ export const api = {
           : "检测到后台长时高负载任务已持续超过 40 分钟",
       ],
       actions: [
-        {
-          priority: "P0",
-          title:
-            mockSettings.language === "en-US"
-              ? `Gently pause ${focus.name}`
-              : `温和暂停「${focus.name}」(SIGSTOP)`,
-          description:
-            mockSettings.language === "en-US"
-              ? "Preserves memory and progress while dropping thermal load rapidly."
-              : "冻结计算并保留断点进度，3 分钟内显著降温，随时一键恢复。",
-          actionType: "pause",
-          targetFamilyId: focus.id,
-          targetPid: focus.children[0]?.pid ?? null,
-        },
-        {
-          priority: "P1",
-          title:
-            mockSettings.language === "en-US"
-              ? "Terminate idle Chrome Renderer (PID 12904)"
-              : "单点结束 Chrome 闲置直播页子进程 (PID 12904)",
-          description:
-            mockSettings.language === "en-US"
-              ? "Frees 3.1 GB without closing your browser."
-              : "不关闭浏览器主窗口，直接释放 3.1 GB 内存与一半 GPU 负载。",
-          actionType: "terminate",
-          targetFamilyId: "macapp:Google Chrome",
-          targetPid: 12904,
-        },
+        focus.canPause
+          ? {
+              priority: "P0" as const,
+              title:
+                mockSettings.language === "en-US"
+                  ? `Gently pause ${focus.name}`
+                  : `温和暂停「${focus.name}」(SIGSTOP)`,
+              description:
+                mockSettings.language === "en-US"
+                  ? "Preserves memory and progress while dropping thermal load rapidly."
+                  : "冻结计算并保留断点进度，3 分钟内显著降温，随时一键恢复。",
+              actionType: "pause" as const,
+              targetFamilyId: focus.id,
+              targetPid: focus.children[0]?.pid ?? null,
+            }
+          : {
+              priority: "P1" as const,
+              title:
+                mockSettings.language === "en-US"
+                  ? `Terminate hot child of ${focus.name} (PID ${focus.children[0]?.pid ?? ""})`
+                  : `单点结束「${focus.name}」高耗子进程 (PID ${focus.children[0]?.pid ?? ""})`,
+              description:
+                mockSettings.language === "en-US"
+                  ? "Terminates only the rogue helper without closing the entire desktop app."
+                  : "仅精准结束异常子进程，不影响主应用其余窗口与标签页。",
+              actionType: "terminate" as const,
+              targetFamilyId: focus.id,
+              targetPid: focus.children[0]?.pid ?? null,
+            },
+        ...(focus.id !== "macapp:Google Chrome"
+          ? [
+              {
+                priority: "P1" as const,
+                title:
+                  mockSettings.language === "en-US"
+                    ? "Terminate idle Chrome Renderer (PID 12904)"
+                    : "单点结束 Chrome 闲置直播页子进程 (PID 12904)",
+                description:
+                  mockSettings.language === "en-US"
+                    ? "Frees 3.1 GB without closing your browser."
+                    : "不关闭浏览器主窗口，直接释放 3.1 GB 内存与一半 GPU 负载。",
+                actionType: "terminate" as const,
+                targetFamilyId: "macapp:Google Chrome",
+                targetPid: 12904,
+              },
+            ]
+          : []),
       ],
       redactedPayloadPreview: payload,
       estimatedTokens: Math.max(210, Math.round(payload.length / 4)),

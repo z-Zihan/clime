@@ -325,3 +325,51 @@ fn snapshot_from_telemetry(t: &MacroTelemetry, trigger_kind: &str) -> ResourceSn
         approx_bytes: 0,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_live_hub_lifecycle_on_real_hardware() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = HubState::new(dir.path().to_path_buf()).expect("HubState init");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let sample = hub.sample_now();
+
+        assert!((4..=96).contains(&sample.macro_score));
+        assert_eq!(sample.headroom_pct, 100 - sample.macro_score);
+        assert!(sample.memory_total_bytes > 0);
+        assert!(!sample.apps.is_empty(), "should aggregate real running processes");
+        assert!(!sample.allocations.is_empty());
+
+        // Baseline snapshot created automatically
+        let stats0 = hub.snapshot_stats();
+        assert!(stats0.total_count >= 1);
+
+        // Verify cleanup_older_than and clear_all work on real SQLite DB on disk
+        let _ = hub.cleanup_older_than(7).unwrap();
+        let cleared = hub.clear_all_snapshots().unwrap();
+        assert!(cleared >= 1);
+        assert_eq!(hub.snapshot_stats().total_count, 0);
+
+        // Verify AI diagnosis (offline fallback with redaction) runs cleanly against real processes
+        let diag = hub.diagnose_with_ai(None, None, None).await;
+        assert!(!diag.summary.is_empty());
+        assert!(diag.used_offline_fallback);
+        assert!(diag.estimated_tokens >= 120);
+
+        println!(
+            "LIVE_HOST_OK os={} score={} headroom={}% mem_gb={:.1}/{:.1} swap_mb={:.0} apps={} top1={} ai_tokens={}",
+            sample.capabilities.os,
+            sample.macro_score,
+            sample.headroom_pct,
+            sample.memory_used_bytes as f64 / 1e9,
+            sample.memory_total_bytes as f64 / 1e9,
+            sample.swap_used_bytes as f64 / 1e6,
+            sample.apps.len(),
+            sample.apps.first().map(|a| a.name.as_str()).unwrap_or("none"),
+            diag.estimated_tokens
+        );
+    }
+}

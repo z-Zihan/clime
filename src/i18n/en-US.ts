@@ -149,11 +149,9 @@ export const enUS = {
     paused: "Gently paused (progress preserved)",
     resumed: "Process resumed",
     terminated: "Target process terminated",
-    cleanedPrefix: "Removed ",
-    cleanedDaysSuffix: "-day+ snapshots: ",
-    cleanedCountSuffix: "",
-    clearedAll: "Cleared all saved snapshots (",
-    clearedAllSuffix: " removed)",
+    cleanedToast: (days: number, count: number) =>
+      `Removed ${count} snapshot(s) older than ${days} days`,
+    clearedAllToast: (count: number) => `Cleared all ${count} saved snapshot(s)`,
     settingsSaved: "Settings saved",
   },
 } as const;
