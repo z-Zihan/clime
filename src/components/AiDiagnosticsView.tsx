@@ -20,7 +20,7 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
   onGoSettings,
   onExecuteAction,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [showPayload, setShowPayload] = useState(false);
   const [question, setQuestion] = useState("");
   const [chat, setChat] = useState<Array<{ role: "user" | "ai"; text: string }>>([]);
@@ -35,7 +35,7 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
       {
         role: "ai",
         text:
-          t.appName === "热力哨兵"
+          lang === "zh-CN"
             ? "「温和暂停 (SIGSTOP)」只会挂起进程调度，完整保留内存与打开的文件现场；当你忙完点击「恢复运行 (SIGCONT)」即可从原断点无缝继续。"
             : "Gentle pause (SIGSTOP) suspends scheduling while preserving memory and open descriptors; resume (SIGCONT) restores execution seamlessly.",
       },

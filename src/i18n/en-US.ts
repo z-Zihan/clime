@@ -1,5 +1,5 @@
 export const enUS = {
-  appName: "Thermal Sentinel",
+  appName: "Clime",
   tagline: "Cross-platform macro pressure monitor, auto-snapshots & AI diagnostics",
   tabs: {
     macro: "Macro & Apps",

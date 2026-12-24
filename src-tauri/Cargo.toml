@@ -1,12 +1,12 @@
 [package]
-name = "thermal-sentinel"
+name = "clime"
 version = "0.1.0"
 description = "Cross-platform macro system pressure monitor, auto-snapshot timeline, and AI diagnostics assistant for macOS and Windows."
 authors = ["zZiHan <zzihanaini@gmail.com>"]
 edition = "2021"
 
 [lib]
-name = "thermal_sentinel_lib"
+name = "clime_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

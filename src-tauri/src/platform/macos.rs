@@ -15,7 +15,7 @@ const PROTECTED_NAMES: &[&str] = &[
     "coreaudiod",
     "mds",
     "mds_stores",
-    "thermal-sentinel",
+    "clime",
 ];
 
 pub fn get_swap_used_bytes() -> u64 {

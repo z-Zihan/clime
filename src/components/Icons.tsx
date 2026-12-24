@@ -4,20 +4,32 @@ interface IconProps {
   size?: number;
 }
 
-/** Crisp bespoke Thermal Sentinel vector brand mark */
+/** Precision Thermal Dial vector mark (Clime Concept 1) */
 export const SentinelLogo: React.FC<IconProps> = ({ size = 24 }) => (
-  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true">
+  <svg width={size} height={size} viewBox="0 0 128 128" fill="none" aria-hidden="true">
     <defs>
-      <linearGradient id="tsLogoArc" x1="5" y1="22" x2="23" y2="6" gradientUnits="userSpaceOnUse">
+      <linearGradient id="climeBg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#232b3b" />
+        <stop offset="52%" stopColor="#131823" />
+        <stop offset="100%" stopColor="#0b0e15" />
+      </linearGradient>
+      <linearGradient id="climeRim" x1="64" y1="0" x2="64" y2="128" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="rgba(255,255,255,0.30)" />
+        <stop offset="100%" stopColor="rgba(255,255,255,0.06)" />
+      </linearGradient>
+      <linearGradient id="climeArc" x1="28" y1="96" x2="100" y2="30" gradientUnits="userSpaceOnUse">
         <stop offset="0%" stopColor="#38bdf8" />
-        <stop offset="52%" stopColor="#f97316" />
+        <stop offset="48%" stopColor="#f59e0b" />
+        <stop offset="82%" stopColor="#f97316" />
         <stop offset="100%" stopColor="#ef4444" />
       </linearGradient>
     </defs>
-    <rect x="0.75" y="0.75" width="26.5" height="26.5" rx="7.5" fill="#131824" stroke="rgba(148,163,184,0.28)" strokeWidth="1.2" />
-    <path d="M7.6 18.8A8 8 0 1 1 20.4 18.8" stroke="rgba(148,163,184,0.22)" strokeWidth="2.3" strokeLinecap="round" />
-    <path d="M7.6 18.8A8 8 0 1 1 20.4 18.8" stroke="url(#tsLogoArc)" strokeWidth="2.3" strokeLinecap="round" strokeDasharray="36" strokeDashoffset="9" />
-    <circle cx="14" cy="14.4" r="2.5" fill="#f97316" />
+    <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#climeBg)" stroke="url(#climeRim)" strokeWidth="2.4" />
+    <circle cx="64" cy="64" r="41" stroke="rgba(255,255,255,0.14)" strokeWidth="4.8" strokeDasharray="1.8 6.4" strokeLinecap="round" />
+    <path d="M 33.5 91 A 41 41 0 1 1 99 42" stroke="url(#climeArc)" strokeWidth="9.6" strokeLinecap="round" />
+    <circle cx="64" cy="64" r="17" fill="#0d111a" stroke="rgba(255,255,255,0.16)" strokeWidth="1.6" />
+    <path d="M64 64 L84.5 47.5" stroke="#f97316" strokeWidth="4.4" strokeLinecap="round" />
+    <circle cx="64" cy="64" r="5" fill="#f8fafc" />
   </svg>
 );
 

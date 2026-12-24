@@ -11,7 +11,7 @@ afterEach(() => {
   cleanup();
 });
 
-describe("Thermal Sentinel UI Core Flows", () => {
+describe("Clime UI Core Flows", () => {
   it("enforces strict read-only minimal mode with Top 3 focus and navigates to Detail inspector", async () => {
     window.history.pushState({}, "", "/?window=popover");
     render(<App />);

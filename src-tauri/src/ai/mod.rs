@@ -23,9 +23,9 @@ pub async fn run_diagnosis(
 
     if can_call_remote && !settings.base_url.is_empty() && !settings.model.is_empty() {
         let system_prompt = if language.starts_with("en") {
-            "You are Thermal Sentinel, a concise macOS/Windows performance & thermal diagnostics engineer. Analyze the redacted JSON telemetry and snapshot diff. Respond in clean JSON with keys: summary (string, 2-3 sentences), breakdown (array of 3 short strings), actions (array of {priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:null, targetPid:null})."
+            "You are Clime, a concise macOS/Windows performance & thermal diagnostics engineer. Analyze the redacted JSON telemetry and snapshot diff. Respond in clean JSON with keys: summary (string, 2-3 sentences), breakdown (array of 3 short strings), actions (array of {priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:null, targetPid:null})."
         } else {
-            "你是 Thermal Sentinel（热力哨兵）macOS/Windows 性能与散热诊断专家。请基于脱敏后的整机宏观压力 JSON 和快照差分，输出严格 JSON（不要额外解释），包含字段：summary（2-3 句直击根因）、breakdown（3 条简短拆解字符串数组）、actions（数组，每项含 priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:null, targetPid:null）。"
+            "你是 Clime（机候）macOS/Windows 性能与散热诊断专家。请基于脱敏后的整机宏观压力 JSON 和快照差分，输出严格 JSON（不要额外解释），包含字段：summary（2-3 句直击根因）、breakdown（3 条简短拆解字符串数组）、actions（数组，每项含 priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:null, targetPid:null）。"
         };
 
         let endpoint = format!("{}/chat/completions", settings.base_url.trim_end_matches('/'));

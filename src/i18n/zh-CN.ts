@@ -1,5 +1,5 @@
 export const zhCN = {
-  appName: "热力哨兵",
+  appName: "Clime",
   tagline: "跨平台整机压力监控 · 自动快照 · AI 诊断",
   tabs: {
     macro: "宏观与应用详情",

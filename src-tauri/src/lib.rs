@@ -121,7 +121,7 @@ pub fn run() {
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("thermal-sentinel"));
+                .unwrap_or_else(|_| std::env::temp_dir().join("clime"));
             let hub = Arc::new(HubState::new(data_dir).expect("Failed to initialize HubState"));
             app.manage(AppHub(hub.clone()));
 
@@ -144,18 +144,32 @@ pub fn run() {
 
             // Native Menu Bar / System Tray Menu (CC Switch-inspired clean right-click menu)
             let open_cockpit =
-                MenuItem::with_id(app, "open_main", "Open Detail Cockpit / 展开详细视图", true, None::<&str>)?;
+                MenuItem::with_id(app, "open_main", "Open Clime / 展开详细视图", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit Thermal Sentinel / 退出", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit Clime / 退出 Clime", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&open_cockpit, &sep, &quit_item])?;
 
-            let tray_icon = app
-                .default_window_icon()
-                .cloned()
-                .ok_or("missing default window icon")?;
-            let _tray = TrayIconBuilder::with_id("sentinel-tray")
-                .icon(tray_icon)
-                .tooltip("Thermal Sentinel")
+            let tray_builder = TrayIconBuilder::with_id("clime-tray");
+            #[cfg(target_os = "macos")]
+            let tray_builder = {
+                let tmpl = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
+                    .or_else(|_| {
+                        app.default_window_icon()
+                            .cloned()
+                            .ok_or_else(|| tauri::Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "missing icon")))
+                    })?;
+                tray_builder.icon_templated(tmpl)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let tray_builder = {
+                let color_icon = app
+                    .default_window_icon()
+                    .cloned()
+                    .ok_or("missing default window icon")?;
+                tray_builder.icon(color_icon)
+            };
+            let _tray = tray_builder
+                .tooltip("Clime")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -219,5 +233,5 @@ pub fn run() {
             open_detail_window,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Thermal Sentinel");
+        .expect("error while running Clime");
 }

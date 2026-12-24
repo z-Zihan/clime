@@ -22,8 +22,8 @@ const PROTECTED_NAMES: &[&str] = &[
     "dwm.exe",
     "explorer.exe",
     "fontdrvhost.exe",
-    "Thermal Sentinel",
-    "thermal-sentinel",
+    "Clime",
+    "clime",
 ];
 
 pub fn collect_raw_sample(sys: &System, components: &Components) -> RawSystemSample {

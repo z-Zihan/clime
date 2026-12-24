@@ -1,12 +1,20 @@
-# Thermal Sentinel（热力哨兵）
+<p align="center">
+  <img src="./src-tauri/icons/icon.png" alt="Clime App Icon" width="96" />
+</p>
 
-[简体中文](./README.zh-CN.md) | **English**
+<h1 align="center">Clime（机候）</h1>
 
-A calm, ultra-lightweight **cross-platform (macOS + Windows)** system pressure monitor, automatic snapshot timeline, and AI diagnostics assistant.
+<p align="center">
+  <a href="./README.zh-CN.md">简体中文</a> · <strong>English</strong>
+</p>
 
-Instead of burying you in hundreds of raw PID rows like a traditional task manager, Thermal Sentinel aggregates processes into **logical Application Families**, computes a **0–100 Macro Pressure Score & System Headroom**, automatically records resource snapshots with retention cleanup, and lets you send redacted telemetry to your own AI model (DeepSeek, GLM, OpenAI, local Ollama, or custom OpenAI-compatible endpoints) for actionable root-cause diagnosis.
+A calm, ultra-lightweight **cross-platform (macOS + Windows)** macro system pressure monitor, automatic snapshot timeline, and AI diagnostics assistant.
 
-![Dark Minimal & Detail Previews](./docs/preview-dark.png)
+Instead of burying you in hundreds of raw PID rows like a traditional task manager, Clime aggregates processes into **logical Application Families**, computes a **0–100 Macro Pressure Score & System Headroom**, automatically records resource snapshots with retention cleanup, and lets you send redacted telemetry to your own AI model (**DeepSeek**, **Zhipu GLM**, **OpenAI**, **Local Ollama**, or **Custom OpenAI-compatible endpoints**) for actionable root-cause diagnosis.
+
+| Dark Mode (简体中文) | Light Mode (English) |
+| :---: | :---: |
+| ![Dark Mode](./docs/preview-dark.png) | ![Light Mode](./docs/preview-light.png) |
 
 ## Key Features
 
@@ -24,6 +32,7 @@ Instead of burying you in hundreds of raw PID rows like a traditional task manag
   - Automatic redaction strips Bearer tokens, API keys, secrets, and local `/Users/<USER>` / `C:\Users\<USER>` paths before transmission, with full redacted payload preview.
 - **Light & Dark Modes + Bilingual i18n**
   - Instant switching between **Dark**, **Light**, and **System** themes, and between **简体中文** and **English**.
+  - Crisp Retina vector icons (`icon.icns` for macOS, multi-size `icon.ico` for Windows, monochrome tray template icons, and zero-emoji UI iconography).
 
 ## Architecture & Performance
 

@@ -1,7 +1,7 @@
 use crate::models::{AppSettings, SaveSettingsInput};
 use std::path::Path;
 
-const KEYRING_SERVICE: &str = "com.zzihan.thermal-sentinel";
+const KEYRING_SERVICE: &str = "com.zzihan.clime";
 const KEYRING_ACCOUNT: &str = "ai_provider_api_key";
 
 pub fn load_settings(config_path: &Path) -> AppSettings {
