@@ -1,12 +1,11 @@
-import React, { useState } from "react";
+import React from "react";
 import type {
   AppFamily,
   AppSettings,
-  MacroTelemetry,
-  MinimalDrawerTab,
-  ResolvedTheme,
-  ResourceSnapshot,
+  DetailTab,
   Language,
+  MacroTelemetry,
+  ResolvedTheme,
   ThemePreference,
 } from "../types/telemetry";
 import { formatBytes, formatDuration } from "../api/bridge";
@@ -21,7 +20,6 @@ import {
   IconLayers,
   IconMemory,
   IconMoon,
-  IconShield,
   IconSliders,
   IconSpark,
   IconSun,
@@ -33,30 +31,24 @@ import {
 interface MinimalPopoverProps {
   telemetry: MacroTelemetry;
   settings: AppSettings;
-  snapshots: ResourceSnapshot[];
   resolvedTheme: ResolvedTheme;
-  activeDrawer: MinimalDrawerTab | null;
-  onToggleDrawer: (tab: MinimalDrawerTab) => void;
-  onJumpToAppDetail: (appId: string) => void;
-  onOpenDetail: () => void;
+  nativeMode?: boolean;
+  onOpenDetail: (tab: DetailTab, appId?: string | null) => void;
   onToggleTheme: (next: ThemePreference) => void;
   onChangeLang: (lang: Language) => void;
 }
 
 /**
- * 100% Read-Only Minimal Mode Popover:
- * - Zero destructive/mutation buttons (cannot kill or pause processes here).
- * - Displays macro composite score + pinned Top 3 resource consumers immediately at the top.
- * - Clicking any Top 3 card navigates cleanly into Detail Mode focused on that application.
+ * 100% Read-Only Minimal Mode Popover (anchored right under the Menu Bar icon):
+ * - Zero destructive/mutation buttons.
+ * - Compact single-screen layout (~428x446px) with Macro Pressure + pinned Top 3 consumers.
+ * - Clicking any Top 3 app or footer action dismisses the popover and opens the full Detail Cockpit window.
  */
 export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
   telemetry,
   settings,
-  snapshots,
   resolvedTheme,
-  activeDrawer,
-  onToggleDrawer,
-  onJumpToAppDetail,
+  nativeMode = false,
   onOpenDetail,
   onToggleTheme,
   onChangeLang,
@@ -71,8 +63,16 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
       : `${settings.autoSnapshotMinutes}${t.snapshots.minutes}`;
 
   return (
-    <section className="popover-frame" data-testid="minimal-popover">
-      {/* Compact Macro Readout */}
+    <section
+      className="popover-frame"
+      style={
+        nativeMode
+          ? undefined
+          : { maxWidth: 428, margin: "0 auto", borderRadius: 16, boxShadow: "var(--shadow-win)" }
+      }
+      data-testid="minimal-popover"
+    >
+      {/* Top Macro Pressure Strip */}
       <div style={{ padding: "15px 17px 13px", borderBottom: "1px solid var(--line)" }}>
         <div
           style={{
@@ -98,7 +98,7 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
           <div className="mono" style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 11.5, color: "var(--dim)" }}>
             <span className="ico" style={{ gap: 3, color: scCol }}>
               <IconThermo size={12} />
-              {telemetry.tempC !== null ? `${Math.round(telemetry.tempC)}°C` : `${telemetry.thermalState}`}
+              {telemetry.tempC !== null ? `${Math.round(telemetry.tempC)}°C` : telemetry.thermalState}
             </span>
             <span className="ico" style={{ gap: 3 }}>
               <IconMemory size={12} />
@@ -132,8 +132,8 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
         </div>
       </div>
 
-      {/* Pinned Read-Only Top 3 List (Zero action/mutation controls!) */}
-      <div style={{ padding: "12px 15px", display: "flex", flexDirection: "column", gap: 8 }}>
+      {/* Pinned Read-Only Top 3 Consumers */}
+      <div style={{ padding: "12px 15px", flex: 1, display: "flex", flexDirection: "column", gap: 8 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--muted)", fontWeight: 600 }}>
           <span>{t.minimal.top3Title}</span>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 500 }}>
@@ -148,10 +148,10 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
               key={app.id}
               className="ro-app-card"
               style={{ borderLeftColor: col }}
-              onClick={() => onJumpToAppDetail(app.id)}
+              onClick={() => onOpenDetail("macro", app.id)}
               role="button"
               tabIndex={0}
-              onKeyDown={(e) => e.key === "Enter" && onJumpToAppDetail(app.id)}
+              onKeyDown={(e) => e.key === "Enter" && onOpenDetail("macro", app.id)}
               data-testid={`minimal-top-app-${idx}`}
             >
               <div style={{ position: "relative", flexShrink: 0 }}>
@@ -200,7 +200,7 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
         })}
       </div>
 
-      {/* Quiet Navigation Footer (Read-only views, Settings, Theme & Language) */}
+      {/* Clean Native Footer Actions (All open the full 1180x800 Detail Cockpit window!) */}
       <div
         style={{
           padding: "8px 10px",
@@ -209,42 +209,46 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 2,
+          gap: 4,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 1 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "nowrap", overflow: "hidden" }}>
           <button
             className="win-tab"
-            style={{ fontSize: 11.5, padding: "5px 8px", color: activeDrawer === "ai" ? "#a5b4fc" : "var(--dim)" }}
-            onClick={() => onToggleDrawer("ai")}
+            style={{ fontSize: 11.5, padding: "5px 7px", color: "#a5b4fc" }}
+            onClick={() => onOpenDetail("ai", null)}
+            data-testid="minimal-open-ai-btn"
           >
             <IconSpark size={12} /> {t.minimal.aiDiag}
           </button>
           <button
             className="win-tab"
-            style={{ fontSize: 11.5, padding: "5px 8px", color: activeDrawer === "snapshots" ? "var(--txt)" : "var(--dim)" }}
-            onClick={() => onToggleDrawer("snapshots")}
+            style={{ fontSize: 11.5, padding: "5px 7px" }}
+            onClick={() => onOpenDetail("snapshots", null)}
+            data-testid="minimal-open-snapshots-btn"
           >
             <IconClock size={12} /> {t.minimal.autoSnap}
           </button>
           <button
             className="win-tab"
-            style={{ fontSize: 11.5, padding: "5px 8px" }}
-            onClick={onOpenDetail}
+            style={{ fontSize: 11.5, padding: "5px 7px" }}
+            onClick={() => onOpenDetail("macro", null)}
             data-testid="minimal-open-detail-btn"
           >
-            <IconLayers size={12} /> {t.minimal.openDetail} <IconUpRight size={11} />
+            <IconLayers size={12} /> {t.minimal.openDetail}
           </button>
           <button
             className="win-tab"
-            style={{ fontSize: 11.5, padding: "5px 8px", color: activeDrawer === "settings" ? "var(--txt)" : "var(--dim)" }}
-            onClick={() => onToggleDrawer("settings")}
+            style={{ padding: "5px 6px" }}
+            onClick={() => onOpenDetail("settings", null)}
+            title={t.minimal.settings}
+            data-testid="minimal-open-settings-btn"
           >
-            <IconSliders size={12} /> {t.minimal.settings}
+            <IconSliders size={13} />
           </button>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
           <button
             className="win-tab"
             style={{ padding: "5px 6px", fontSize: 11 }}
@@ -264,91 +268,6 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
             {resolvedTheme === "dark" ? <IconSun size={13} /> : <IconMoon size={13} />}
           </button>
         </div>
-      </div>
-
-      {/* Read-Only Inline Drawer (No process termination actions here!) */}
-      {activeDrawer && (
-        <div style={{ borderTop: "1px solid var(--line)", padding: "13px 16px", background: "var(--panel)" }} data-testid={`minimal-drawer-${activeDrawer}`}>
-          {activeDrawer === "ai" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <IconSpark size={12} /> {t.ai.title}
-                </strong>
-                <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>
-                  {settings.model}
-                </span>
-              </div>
-              <div style={{ color: "var(--dim)", lineHeight: 1.55 }}>
-                {lang === "zh-CN" ? telemetry.summaryZh : telemetry.summaryEn}
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontSize: 11, color: "var(--muted)", display: "inline-flex", alignItems: "center", gap: 5 }}>
-                  <IconShield size={11} /> {snapshots.length} {t.snapshots.countUnit}
-                </span>
-                <button className="btn ai sm" onClick={onOpenDetail}>
-                  <IconSpark size={11} /> {t.minimal.openDetail}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {activeDrawer === "snapshots" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 7, fontSize: 11.5 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", color: "var(--dim)" }}>
-                <strong>{t.snapshots.title}</strong>
-                <span className="mono" style={{ fontSize: 10.5 }}>
-                  {cadenceLabel} · TTL {settings.maxRetentionDays}{t.snapshots.daysUnit}
-                </span>
-              </div>
-              {snapshots.slice(0, 3).map((s) => (
-                <div
-                  key={s.id}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    padding: "6px 9px",
-                    borderRadius: 8,
-                    background: "var(--surface)",
-                    border: "1px solid var(--line)",
-                  }}
-                >
-                  <span>{new Date(s.createdAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-                  <span className="mono" style={{ color: severityColor(s.macroScore), fontWeight: 700 }}>
-                    {s.macroScore}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {activeDrawer === "settings" && (
-            <div style={{ fontSize: 11.5, color: "var(--dim)", display: "flex", flexDirection: "column", gap: 6 }}>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>{t.settings.aiSectionTitle}</span>
-                <span className="mono" style={{ color: "var(--txt)" }}>
-                  {settings.provider} · {settings.model}
-                </span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>{t.snapshots.retentionTitle}</span>
-                <span className="mono">{settings.maxRetentionDays} {t.snapshots.daysUnit}</span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>{t.detail.osLabel}</span>
-                <span className="mono">{telemetry.capabilities.os} / {telemetry.capabilities.arch}</span>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Subtle Brand Corner */}
-      <div style={{ padding: "5px 14px 8px", display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 10.5, color: "var(--muted)" }}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-          <SentinelLogo size={13} /> {t.appName}
-        </span>
-        <span className="mono">{telemetry.capabilities.os} · {telemetry.capabilities.arch}</span>
       </div>
     </section>
   );

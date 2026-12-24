@@ -11,15 +11,18 @@
   },
   "app": {
     "withGlobalTauri": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "popover",
         "title": "Clime",
         "width": 428,
-        "height": 468,
+        "height": 446,
         "resizable": false,
         "decorations": false,
-        "transparent": false,
+        "transparent": true,
+        "shadow": true,
+        "acceptFirstMouse": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false,
@@ -28,10 +31,10 @@
       {
         "label": "main",
         "title": "Clime",
-        "width": 1120,
-        "height": 760,
-        "minWidth": 920,
-        "minHeight": 620,
+        "width": 1180,
+        "height": 800,
+        "minWidth": 940,
+        "minHeight": 640,
         "resizable": true,
         "visible": true,
         "url": "index.html?window=main"

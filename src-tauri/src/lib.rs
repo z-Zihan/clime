@@ -10,7 +10,8 @@ use crate::models::{
     SaveSettingsInput, SnapshotDiff, SnapshotStats,
 };
 use crate::state::HubState;
-use std::sync::Arc;
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -19,6 +20,128 @@ use tauri::{
 };
 
 struct AppHub(Arc<HubState>);
+
+#[derive(Clone, Copy)]
+struct TrayAnchor {
+    rect: tauri::Rect,
+    click_pos: tauri::PhysicalPosition<f64>,
+}
+
+struct SavedTrayAnchor(Mutex<Option<TrayAnchor>>);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NavigatePayload {
+    tab: String,
+    app_id: Option<String>,
+}
+
+/// Retina-safe, multi-monitor-clamped positioning that anchors the 428px Read-Only Popover
+/// directly beneath the clicked Menu Bar / System Tray icon.
+fn position_popover_under_tray(
+    win: &tauri::WebviewWindow,
+    icon_rect: tauri::Rect,
+    click_pos: tauri::PhysicalPosition<f64>,
+) {
+    let scale = win.scale_factor().unwrap_or(
+        #[cfg(target_os = "macos")]
+        2.0,
+        #[cfg(not(target_os = "macos"))]
+        1.0,
+    );
+
+    let click_logical: tauri::LogicalPosition<f64> = click_pos.to_logical(scale);
+    let rect_pos_logical: tauri::LogicalPosition<f64> = icon_rect.position.to_logical(scale);
+    let rect_size_logical: tauri::LogicalSize<f64> = icon_rect.size.to_logical(scale);
+
+    // Cross-check rect unit against Tauri's guaranteed-physical `click_pos` so Retina 2x never offsets
+    let (icon_center_x, icon_bottom_y) =
+        if (rect_pos_logical.x + rect_size_logical.width / 2.0 - click_logical.x).abs() < 90.0 {
+            (
+                rect_pos_logical.x + rect_size_logical.width / 2.0,
+                rect_pos_logical.y + rect_size_logical.height,
+            )
+        } else {
+            // `rect.position` was already in logical coordinates on macOS
+            let raw_x = match icon_rect.position {
+                tauri::Position::Logical(p) => p.x,
+                tauri::Position::Physical(p) => p.x as f64,
+            };
+            let raw_w = match icon_rect.size {
+                tauri::Size::Logical(s) => s.width,
+                tauri::Size::Physical(s) => s.width as f64,
+            };
+            let raw_y = match icon_rect.position {
+                tauri::Position::Logical(p) => p.y,
+                tauri::Position::Physical(p) => p.y as f64,
+            };
+            let raw_h = match icon_rect.size {
+                tauri::Size::Logical(s) => s.height,
+                tauri::Size::Physical(s) => s.height as f64,
+            };
+            (raw_x + raw_w / 2.0, raw_y + raw_h)
+        };
+
+    let win_logical: tauri::LogicalSize<f64> = win
+        .outer_size()
+        .map(|s| s.to_logical(scale))
+        .unwrap_or(tauri::LogicalSize::new(428.0, 446.0));
+
+    #[cfg(target_os = "macos")]
+    let menubar_height = 28.0_f64;
+    #[cfg(not(target_os = "macos"))]
+    let menubar_height = 40.0_f64;
+
+    let mut target_x = icon_center_x - win_logical.width / 2.0;
+    let mut target_y = icon_bottom_y + 4.0;
+    let mut clamped = false;
+
+    if let Ok(monitors) = win.available_monitors() {
+        for m in &monitors {
+            let m_scale = m.scale_factor();
+            let mp: tauri::LogicalPosition<f64> = m.position().to_logical(m_scale);
+            let ms: tauri::LogicalSize<f64> = m.size().to_logical(m_scale);
+            if click_logical.x >= mp.x
+                && click_logical.x <= mp.x + ms.width
+                && click_logical.y >= mp.y
+                && click_logical.y <= mp.y + ms.height
+            {
+                target_x = target_x.clamp(mp.x + 8.0, (mp.x + ms.width - win_logical.width - 8.0).max(mp.x + 8.0));
+                // Anchor right beneath the macOS menu bar (or Windows taskbar)
+                target_y = target_y.max(mp.y + menubar_height);
+                clamped = true;
+                break;
+            }
+        }
+    }
+
+    if !clamped {
+        target_y = target_y.max(menubar_height);
+    }
+
+    let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+        target_x, target_y,
+    )));
+}
+
+fn hide_popover_and_focus_main(app: &tauri::AppHandle, tab: Option<String>, app_id: Option<String>) {
+    if let Some(pop) = app.get_webview_window("popover") {
+        let _ = pop.hide();
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let target_tab = tab.unwrap_or_else(|| "macro".into());
+        let _ = win.emit(
+            "navigate-target",
+            NavigatePayload {
+                tab: target_tab,
+                app_id,
+            },
+        );
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
 
 #[tauri::command]
 fn get_live_telemetry(hub: State<'_, AppHub>) -> MacroTelemetry {
@@ -66,10 +189,13 @@ fn get_settings(hub: State<'_, AppHub>) -> AppSettings {
 
 #[tauri::command]
 fn save_app_settings(
+    app: tauri::AppHandle,
     hub: State<'_, AppHub>,
     input: SaveSettingsInput,
 ) -> Result<AppSettings, String> {
-    hub.0.update_settings(input)
+    let updated = hub.0.update_settings(input)?;
+    let _ = app.emit("settings-updated", updated.clone());
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -105,11 +231,25 @@ fn terminate_process_pid(
 }
 
 #[tauri::command]
-fn open_detail_window(app: tauri::AppHandle, tab: Option<String>) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.set_focus();
-        let _ = win.emit("navigate-tab", tab.unwrap_or_else(|| "macro".into()));
+fn open_detail_window(
+    app: tauri::AppHandle,
+    tab: Option<String>,
+    app_id: Option<String>,
+) {
+    hide_popover_and_focus_main(&app, tab, app_id);
+}
+
+#[tauri::command]
+fn collapse_to_menubar(app: tauri::AppHandle, anchor: State<'_, SavedTrayAnchor>) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.hide();
+    }
+    if let Some(pop) = app.get_webview_window("popover") {
+        if let Some(saved) = *anchor.0.lock().unwrap() {
+            position_popover_under_tray(&pop, saved.rect, saved.click_pos);
+        }
+        let _ = pop.show();
+        let _ = pop.set_focus();
     }
 }
 
@@ -117,6 +257,7 @@ fn open_detail_window(app: tauri::AppHandle, tab: Option<String>) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .manage(SavedTrayAnchor(Mutex::new(None)))
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -125,7 +266,7 @@ pub fn run() {
             let hub = Arc::new(HubState::new(data_dir).expect("Failed to initialize HubState"));
             app.manage(AppHub(hub.clone()));
 
-            // Background low-overhead adaptive sampler thread (pausesWindow == 5s, openWindow == 2s)
+            // Background low-overhead adaptive sampler thread (window closed = 5s, open = 2s)
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 let active_window = handle
@@ -139,10 +280,17 @@ pub fn run() {
                 let sleep_secs = if active_window { 2 } else { 5 };
                 std::thread::sleep(Duration::from_secs(sleep_secs));
                 let telemetry = hub.sample_now();
+
+                // Show subtle live pressure score beside the macOS menu bar icon
+                #[cfg(target_os = "macos")]
+                if let Some(tray) = handle.tray_by_id("clime-tray") {
+                    let _ = tray.set_title(Some(format!(" {}", telemetry.macro_score)));
+                }
+
                 let _ = handle.emit("telemetry-updated", telemetry);
             });
 
-            // Native Menu Bar / System Tray Menu (CC Switch-inspired clean right-click menu)
+            // Native Menu Bar / System Tray Menu (CC Switch-style right-click menu)
             let open_cockpit =
                 MenuItem::with_id(app, "open_main", "Open Clime / 展开详细视图", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
@@ -156,7 +304,12 @@ pub fn run() {
                     .or_else(|_| {
                         app.default_window_icon()
                             .cloned()
-                            .ok_or_else(|| tauri::Error::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "missing icon")))
+                            .ok_or_else(|| {
+                                tauri::Error::Io(std::io::Error::new(
+                                    std::io::ErrorKind::NotFound,
+                                    "missing icon",
+                                ))
+                            })
                     })?;
                 tray_builder.icon_templated(tmpl)
             };
@@ -168,16 +321,14 @@ pub fn run() {
                     .ok_or("missing default window icon")?;
                 tray_builder.icon(color_icon)
             };
+
             let _tray = tray_builder
                 .tooltip("Clime")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open_main" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
+                        hide_popover_and_focus_main(app, Some("macro".into()), None);
                     }
                     "quit" => {
                         app.exit(0);
@@ -186,30 +337,52 @@ pub fn run() {
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
+                        id,
+                        position,
+                        rect,
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
                     } = event
                     {
                         let app = tray.app_handle();
+                        if let Some(anchor_state) = app.try_state::<SavedTrayAnchor>() {
+                            *anchor_state.0.lock().unwrap() = Some(TrayAnchor {
+                                rect,
+                                click_pos: position,
+                            });
+                        }
                         if let Some(win) = app.get_webview_window("popover") {
                             if win.is_visible().unwrap_or(false) {
                                 let _ = win.hide();
                             } else {
+                                position_popover_under_tray(&win, rect, position);
                                 let _ = win.show();
                                 let _ = win.set_focus();
                             }
                         }
+                        let _ = id;
                     }
                 })
                 .build(app)?;
 
-            // Hide popover automatically when losing focus (non-macOS fallback; macOS window blur hook below)
+            // Auto-dismiss popover cleanly when clicking outside
             if let Some(pop) = app.get_webview_window("popover") {
                 let pop_clone = pop.clone();
                 pop.on_window_event(move |ev| {
                     if let WindowEvent::Focused(false) = ev {
                         let _ = pop_clone.hide();
+                    }
+                });
+            }
+
+            // Hide main window cleanly into menu bar when closed (macOS tray app convention)
+            if let Some(main_win) = app.get_webview_window("main") {
+                let main_clone = main_win.clone();
+                main_win.on_window_event(move |ev| {
+                    if let WindowEvent::CloseRequested { api, .. } = ev {
+                        api.prevent_close();
+                        let _ = main_clone.hide();
                     }
                 });
             }
@@ -231,6 +404,7 @@ pub fn run() {
             resume_app_family,
             terminate_process_pid,
             open_detail_window,
+            collapse_to_menubar,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Clime");

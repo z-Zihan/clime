@@ -324,8 +324,30 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
   return invoke<T>(cmd, args);
 }
 
+let mockOpenDetailHandler: ((tab: string, appId?: string | null) => void) | null = null;
+
 export const api = {
   isNativeDesktop: isTauriRuntime,
+
+  setOpenDetailFallback(fn: ((tab: string, appId?: string | null) => void) | null) {
+    mockOpenDetailHandler = fn;
+  },
+
+  async openDetailWindow(tab = "macro", appId?: string | null): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke("open_detail_window", { tab, appId: appId ?? null });
+      return;
+    }
+    mockOpenDetailHandler?.(tab, appId ?? null);
+  },
+
+  async collapseToMenubar(): Promise<boolean> {
+    if (isTauriRuntime()) {
+      await tauriInvoke("collapse_to_menubar");
+      return true;
+    }
+    return false;
+  },
 
   async getLiveTelemetry(): Promise<MacroTelemetry> {
     if (isTauriRuntime()) return tauriInvoke("get_live_telemetry");

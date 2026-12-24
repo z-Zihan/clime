@@ -7,7 +7,7 @@ import type {
   DetailTab,
   Language,
   MacroTelemetry,
-  MinimalDrawerTab,
+  ResolvedTheme,
   ResourceSnapshot,
   SaveSettingsInput,
   SnapshotDiff,
@@ -32,10 +32,11 @@ import {
   IconSpark,
   IconSun,
   IconThermo,
+  IconUpRight,
   SentinelLogo,
 } from "./components/Icons";
 
-function resolveTheme(pref: ThemePreference): "light" | "dark" {
+function resolveTheme(pref: ThemePreference): ResolvedTheme {
   if (pref === "light" || pref === "dark") return pref;
   if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: light)").matches) {
     return "light";
@@ -44,6 +45,7 @@ function resolveTheme(pref: ThemePreference): "light" | "dark" {
 }
 
 const SentinelAppInner: React.FC<{
+  isPopoverWindow: boolean;
   settings: AppSettings;
   telemetry: MacroTelemetry;
   snapshots: ResourceSnapshot[];
@@ -51,7 +53,12 @@ const SentinelAppInner: React.FC<{
   diff: SnapshotDiff | null;
   diagnosis: AiDiagnosisResponse | null;
   aiLoading: boolean;
-  initialMode: "minimal" | "detail";
+  mode: "minimal" | "detail";
+  detailTab: DetailTab;
+  selectedAppId: string;
+  onChangeMode: (m: "minimal" | "detail") => void;
+  onChangeDetailTab: (tab: DetailTab) => void;
+  onSelectAppId: (id: string) => void;
   onSaveSettings: (input: SaveSettingsInput) => Promise<void>;
   onCleanupOlderThan: (days: number) => Promise<number>;
   onClearAllSnapshots: () => Promise<number>;
@@ -61,6 +68,7 @@ const SentinelAppInner: React.FC<{
   onResumeFamily: (familyId: string) => Promise<void>;
   onTerminatePid: (pid: number) => Promise<void>;
 }> = ({
+  isPopoverWindow,
   settings,
   telemetry,
   snapshots,
@@ -68,7 +76,12 @@ const SentinelAppInner: React.FC<{
   diff,
   diagnosis,
   aiLoading,
-  initialMode,
+  mode,
+  detailTab,
+  selectedAppId,
+  onChangeMode,
+  onChangeDetailTab,
+  onSelectAppId,
   onSaveSettings,
   onCleanupOlderThan,
   onClearAllSnapshots,
@@ -81,10 +94,6 @@ const SentinelAppInner: React.FC<{
   const { lang, setLang } = useI18n();
   const [uiTheme, setUiTheme] = useState<ThemePreference>(settings.theme);
   const [uiLang, setUiLang] = useState<Language>(settings.language);
-  const [mode, setMode] = useState<"minimal" | "detail">(initialMode);
-  const [detailTab, setDetailTab] = useState<DetailTab>("macro");
-  const [drawer, setDrawer] = useState<MinimalDrawerTab | null>(null);
-  const [selectedAppId, setSelectedAppId] = useState<string>(telemetry.apps[0]?.id ?? "");
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const { t } = useI18n();
@@ -110,7 +119,6 @@ const SentinelAppInner: React.FC<{
 
   const showToast = (m: string) => setToastMsg(m);
 
-  // Live-apply theme & language immediately without clobbering unsaved Settings form edits
   const handleUpdateTheme = (next: ThemePreference) => {
     document.documentElement.setAttribute("data-theme", next === "system" ? resolveTheme("system") : next);
     setUiTheme(next);
@@ -145,6 +153,25 @@ const SentinelAppInner: React.FC<{
     });
   };
 
+  const handleOpenDetail = async (tab: DetailTab, appId?: string | null) => {
+    if (appId) onSelectAppId(appId);
+    onChangeDetailTab(tab);
+    if (isPopoverWindow && api.isNativeDesktop()) {
+      // Native macOS / Windows: dismiss 428px popover and bring up the spacious 1180x800 Detail Cockpit window
+      await api.openDetailWindow(tab, appId ?? null);
+    } else {
+      onChangeMode("detail");
+    }
+  };
+
+  const handleCollapseToMinimal = async () => {
+    if (!isPopoverWindow && api.isNativeDesktop()) {
+      await api.collapseToMenubar();
+    } else {
+      onChangeMode("minimal");
+    }
+  };
+
   const handleQuickFreq = async (minutes: number) => {
     await onSaveSettings({ ...settings, apiKey: null, autoSnapshotMinutes: minutes });
   };
@@ -153,27 +180,8 @@ const SentinelAppInner: React.FC<{
     await onSaveSettings({ ...settings, apiKey: null, maxRetentionDays: days });
   };
 
-  const renderModeSwitcher = () => (
-    <div className="seg">
-      <button
-        className={`seg-btn ${mode === "minimal" ? "active" : ""}`}
-        onClick={() => setMode("minimal")}
-        data-testid="switch-minimal-btn"
-      >
-        {lang === "zh-CN" ? "简洁模式" : "Minimal"}
-      </button>
-      <button
-        className={`seg-btn ${mode === "detail" ? "active" : ""}`}
-        onClick={() => setMode("detail")}
-        data-testid="switch-detail-btn"
-      >
-        {lang === "zh-CN" ? "详细模式" : "Detail Mode"}
-      </button>
-    </div>
-  );
-
   const renderQuickControls = () => (
-    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+    <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
       <button
         className="btn sm"
         onClick={() => handleUpdateLang(lang === "zh-CN" ? "en-US" : "zh-CN")}
@@ -192,8 +200,29 @@ const SentinelAppInner: React.FC<{
     </div>
   );
 
+  // =========================================================================
+  // NATIVE MENUBAR POPOVER WINDOW (?window=popover inside Tauri desktop):
+  // Pure transparent drop-down anchored right under the clicked Menu Bar icon!
+  // =========================================================================
+  if (isPopoverWindow && api.isNativeDesktop()) {
+    return (
+      <div className="popover-native-shell">
+        <MinimalPopover
+          telemetry={telemetry}
+          settings={settings}
+          resolvedTheme={resolvedTheme}
+          nativeMode={true}
+          onOpenDetail={handleOpenDetail}
+          onToggleTheme={handleUpdateTheme}
+          onChangeLang={handleUpdateLang}
+        />
+      </div>
+    );
+  }
+
   const scCol = severityColor(telemetry.macroScore);
 
+  // Browser preview minimal mode (when not running inside Tauri native popover window)
   if (mode === "minimal") {
     return (
       <div className="popover-preview-shell">
@@ -203,7 +232,14 @@ const SentinelAppInner: React.FC<{
             <span>{t.appName}</span>
           </div>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            {renderModeSwitcher()}
+            <div className="seg">
+              <button className="seg-btn active" data-testid="switch-minimal-btn">
+                {lang === "zh-CN" ? "简洁模式" : "Minimal"}
+              </button>
+              <button className="seg-btn" onClick={() => onChangeMode("detail")} data-testid="switch-detail-btn">
+                {lang === "zh-CN" ? "详细模式" : "Detail Mode"}
+              </button>
+            </div>
             {renderQuickControls()}
           </div>
         </div>
@@ -211,16 +247,9 @@ const SentinelAppInner: React.FC<{
         <MinimalPopover
           telemetry={telemetry}
           settings={settings}
-          snapshots={snapshots}
           resolvedTheme={resolvedTheme}
-          activeDrawer={drawer}
-          onToggleDrawer={(tab) => setDrawer((cur) => (cur === tab ? null : tab))}
-          onJumpToAppDetail={(appId) => {
-            setSelectedAppId(appId);
-            setDetailTab("macro");
-            setMode("detail");
-          }}
-          onOpenDetail={() => setMode("detail")}
+          nativeMode={false}
+          onOpenDetail={handleOpenDetail}
           onToggleTheme={handleUpdateTheme}
           onChangeLang={handleUpdateLang}
         />
@@ -230,6 +259,9 @@ const SentinelAppInner: React.FC<{
     );
   }
 
+  // =========================================================================
+  // FULL DETAIL COCKPIT WINDOW (?window=main, 1180x800 resizable)
+  // =========================================================================
   return (
     <div className="cockpit-frame" data-testid="detail-cockpit">
       <header className="cockpit-toolbar">
@@ -239,16 +271,16 @@ const SentinelAppInner: React.FC<{
         </div>
 
         <nav className="win-tabs">
-          <button className={`win-tab ${detailTab === "macro" ? "active" : ""}`} onClick={() => setDetailTab("macro")}>
+          <button className={`win-tab ${detailTab === "macro" ? "active" : ""}`} onClick={() => onChangeDetailTab("macro")}>
             <IconActivity size={13} /> {t.tabs.macro}
           </button>
-          <button className={`win-tab ${detailTab === "snapshots" ? "active" : ""}`} onClick={() => setDetailTab("snapshots")}>
+          <button className={`win-tab ${detailTab === "snapshots" ? "active" : ""}`} onClick={() => onChangeDetailTab("snapshots")}>
             <IconClock size={13} /> {t.tabs.snapshots}
           </button>
-          <button className={`win-tab ${detailTab === "ai" ? "active" : ""}`} onClick={() => setDetailTab("ai")}>
+          <button className={`win-tab ${detailTab === "ai" ? "active" : ""}`} onClick={() => onChangeDetailTab("ai")}>
             <IconSpark size={13} /> {t.tabs.ai}
           </button>
-          <button className={`win-tab ${detailTab === "settings" ? "active" : ""}`} onClick={() => setDetailTab("settings")}>
+          <button className={`win-tab ${detailTab === "settings" ? "active" : ""}`} onClick={() => onChangeDetailTab("settings")}>
             <IconSliders size={13} /> {t.tabs.settings}
           </button>
         </nav>
@@ -257,7 +289,15 @@ const SentinelAppInner: React.FC<{
           <span className="mono" style={{ fontSize: 11.5, color: scCol, fontWeight: 700 }}>
             {telemetry.macroScore} · {telemetry.tempC !== null ? `${Math.round(telemetry.tempC)}°C` : telemetry.thermalState}
           </span>
-          {renderModeSwitcher()}
+          <button
+            className="btn sm"
+            onClick={handleCollapseToMinimal}
+            data-testid="switch-minimal-btn"
+            title="Collapse to menu bar / 收起到菜单栏"
+          >
+            <IconUpRight size={11} style={{ transform: "rotate(90deg)" }} />
+            {lang === "zh-CN" ? "收起到菜单栏" : "Menu Bar"}
+          </button>
           {renderQuickControls()}
         </div>
       </header>
@@ -265,7 +305,6 @@ const SentinelAppInner: React.FC<{
       <main className="cockpit-body">
         {detailTab === "macro" && (
           <>
-            {/* Macro Hero */}
             <div className="surface-card">
               <div className="macro-grid">
                 <GaugeRing score={telemetry.macroScore} size={114} label={t.detail.scoreSubtitle} />
@@ -280,7 +319,9 @@ const SentinelAppInner: React.FC<{
                     </b>{" "}
                     · {t.detail.autoFreqLabel}:{" "}
                     <b className="mono">{settings.autoSnapshotMinutes}m</b> ·{" "}
-                    <b className="mono">{settings.maxRetentionDays} {t.snapshots.daysUnit}</b>
+                    <b className="mono">
+                      {settings.maxRetentionDays} {t.snapshots.daysUnit}
+                    </b>
                   </div>
                   <div className="stacked-track" style={{ height: 9, marginBottom: 9 }}>
                     {telemetry.allocations.map((seg, i) => (
@@ -299,7 +340,6 @@ const SentinelAppInner: React.FC<{
               </div>
             </div>
 
-            {/* 4 Macro KPI Tiles */}
             <div className="kpi-4 mono">
               <div className="kpi-tile">
                 <div style={{ fontSize: 11, color: "var(--muted)", display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
@@ -344,7 +384,6 @@ const SentinelAppInner: React.FC<{
               </div>
             </div>
 
-            {/* 30-Minute Macro Curve */}
             <div className="surface-card">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, fontSize: 12.5 }}>
                 <strong>{t.detail.trendTitle}</strong>
@@ -359,11 +398,10 @@ const SentinelAppInner: React.FC<{
               />
             </div>
 
-            {/* Master-Detail Clickable App Explorer */}
             <AppInspector
               telemetry={telemetry}
               selectedAppId={selectedAppId}
-              onSelectApp={setSelectedAppId}
+              onSelectApp={onSelectAppId}
               onPauseFamily={async (id) => {
                 await onPauseFamily(id);
                 showToast(t.toast.paused);
@@ -381,7 +419,7 @@ const SentinelAppInner: React.FC<{
                 showToast(t.toast.terminated);
               }}
               onAskAiAboutApp={async (familyId) => {
-                setDetailTab("ai");
+                onChangeDetailTab("ai");
                 await onRunDiagnosis({ focusAppId: familyId });
               }}
             />
@@ -407,7 +445,7 @@ const SentinelAppInner: React.FC<{
               showToast(t.toast.clearedAllToast(removed));
             }}
             onSendDiffToAi={async (baseId, targetId) => {
-              setDetailTab("ai");
+              onChangeDetailTab("ai");
               await onRunDiagnosis({ baseId, targetId });
             }}
           />
@@ -419,7 +457,7 @@ const SentinelAppInner: React.FC<{
             diagnosis={diagnosis}
             loading={aiLoading}
             onRunDiagnosis={() => onRunDiagnosis({ focusAppId: selectedAppId })}
-            onGoSettings={() => setDetailTab("settings")}
+            onGoSettings={() => onChangeDetailTab("settings")}
             onExecuteAction={async (actionType, familyId, pid) => {
               if (actionType === "pause" && familyId) {
                 await onPauseFamily(familyId);
@@ -428,8 +466,8 @@ const SentinelAppInner: React.FC<{
                 await onTerminatePid(pid);
                 showToast(t.toast.terminated);
               } else if (familyId) {
-                setSelectedAppId(familyId);
-                setDetailTab("macro");
+                onSelectAppId(familyId);
+                onChangeDetailTab("macro");
               }
             }}
           />
@@ -480,8 +518,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 export const App: React.FC = () => {
   const params = new URLSearchParams(typeof window !== "undefined" ? window.location.search : "");
-  const winParam = params.get("window");
-  const initialMode: "minimal" | "detail" = winParam === "popover" ? "minimal" : "detail";
+  const isPopoverWindow = params.get("window") === "popover";
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [telemetry, setTelemetry] = useState<MacroTelemetry | null>(null);
@@ -490,6 +527,9 @@ export const App: React.FC = () => {
   const [diff, setDiff] = useState<SnapshotDiff | null>(null);
   const [diagnosis, setDiagnosis] = useState<AiDiagnosisResponse | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
+  const [mode, setMode] = useState<"minimal" | "detail">(isPopoverWindow ? "minimal" : "detail");
+  const [detailTab, setDetailTab] = useState<DetailTab>("macro");
+  const [selectedAppId, setSelectedAppId] = useState<string>("");
 
   const refreshSnapshots = async () => {
     const [list, st] = await Promise.all([api.listSnapshots(120), api.getSnapshotStats()]);
@@ -504,7 +544,28 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
+    if (isPopoverWindow) {
+      document.documentElement.classList.add("native-popover");
+    } else {
+      document.documentElement.classList.remove("native-popover");
+    }
+  }, [isPopoverWindow]);
+
+  useEffect(() => {
+    api.setOpenDetailFallback((tab, appId) => {
+      if (appId) setSelectedAppId(appId);
+      setDetailTab(tab as DetailTab);
+      setMode("detail");
+    });
+    return () => api.setOpenDetailFallback(null);
+  }, []);
+
+  useEffect(() => {
     let alive = true;
+    let unlistenNav: (() => void) | null = null;
+    let unlistenTel: (() => void) | null = null;
+    let unlistenCfg: (() => void) | null = null;
+
     (async () => {
       const [t, s] = await Promise.all([api.getLiveTelemetry(), api.getSettings()]);
       if (!alive) return;
@@ -517,10 +578,37 @@ export const App: React.FC = () => {
       };
       setTelemetry(t);
       setSettings(effectiveSettings);
+      setSelectedAppId((prev) => prev || t.apps[0]?.id || "");
       await refreshSnapshots();
     })();
 
+    // Subscribe to native Tauri IPC events when running inside desktop .app
+    if (api.isNativeDesktop()) {
+      (async () => {
+        try {
+          const { listen } = await import("@tauri-apps/api/event");
+          unlistenNav = await listen<{ tab: DetailTab; appId?: string | null }>(
+            "navigate-target",
+            (ev) => {
+              if (ev.payload.appId) setSelectedAppId(ev.payload.appId);
+              if (ev.payload.tab) setDetailTab(ev.payload.tab);
+              setMode("detail");
+            }
+          );
+          unlistenTel = await listen<MacroTelemetry>("telemetry-updated", (ev) => {
+            if (alive && ev.payload) setTelemetry(ev.payload);
+          });
+          unlistenCfg = await listen<AppSettings>("settings-updated", (ev) => {
+            if (alive && ev.payload) setSettings(ev.payload);
+          });
+        } catch {
+          // ignore in non-tauri environment
+        }
+      })();
+    }
+
     const timer = setInterval(async () => {
+      if (api.isNativeDesktop()) return;
       const live = await api.getLiveTelemetry();
       if (alive) setTelemetry(live);
     }, 3000);
@@ -528,6 +616,9 @@ export const App: React.FC = () => {
     return () => {
       alive = false;
       clearInterval(timer);
+      unlistenNav?.();
+      unlistenTel?.();
+      unlistenCfg?.();
     };
   }, []);
 
@@ -541,6 +632,7 @@ export const App: React.FC = () => {
       onChangeLang={(next) => setSettings((prev) => ({ ...prev, language: next }))}
     >
       <SentinelAppInner
+        isPopoverWindow={isPopoverWindow}
         settings={settings}
         telemetry={telemetry}
         snapshots={snapshots}
@@ -548,7 +640,12 @@ export const App: React.FC = () => {
         diff={diff}
         diagnosis={diagnosis}
         aiLoading={aiLoading}
-        initialMode={initialMode}
+        mode={mode}
+        detailTab={detailTab}
+        selectedAppId={selectedAppId || telemetry.apps[0]?.id || ""}
+        onChangeMode={setMode}
+        onChangeDetailTab={setDetailTab}
+        onSelectAppId={setSelectedAppId}
         onSaveSettings={async (input) => {
           const updated = await api.saveSettings(input);
           setSettings(updated);

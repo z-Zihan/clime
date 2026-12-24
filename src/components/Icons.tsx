@@ -2,6 +2,7 @@ import React from "react";
 
 interface IconProps {
   size?: number;
+  style?: React.CSSProperties;
 }
 
 /** Precision Thermal Dial vector mark (Clime Concept 1) */

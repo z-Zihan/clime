@@ -74,6 +74,33 @@ html, body, #root {
   -webkit-font-smoothing: antialiased;
 }
 
+html.native-popover,
+html.native-popover body,
+html.native-popover #root {
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+}
+
+html.native-popover .popover-native-shell {
+  padding: 6px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+html.native-popover .popover-frame {
+  flex: 1;
+  width: 100%;
+  max-width: none;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px solid var(--line-hi);
+  box-shadow: none;
+}
+
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
