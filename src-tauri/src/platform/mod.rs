@@ -1,0 +1,121 @@
+use crate::models::{ActionOutcome, PlatformCapabilities};
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+#[derive(Debug, Clone)]
+pub struct RawProcess {
+    pub pid: u32,
+    pub ppid: u32,
+    pub name: String,
+    pub exe: String,
+    pub cmd: String,
+    pub cpu_pct: f32,
+    pub memory_bytes: u64,
+    pub disk_bytes_per_sec: u64,
+    pub run_time_secs: u64,
+    pub is_protected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawSystemSample {
+    pub timestamp_ms: i64,
+    pub cpu_total_pct: f32,
+    pub gpu_est_pct: f32,
+    pub temp_c: Option<f32>,
+    pub watts_est: f32,
+    pub memory_used_bytes: u64,
+    pub memory_total_bytes: u64,
+    pub swap_used_bytes: u64,
+    pub disk_io_bytes_per_sec: u64,
+    pub processes: Vec<RawProcess>,
+    pub capabilities: PlatformCapabilities,
+}
+
+pub fn collect_raw_sample(sys: &sysinfo::System, components: &sysinfo::Components) -> RawSystemSample {
+    #[cfg(target_os = "macos")]
+    {
+        macos::collect_raw_sample(sys, components)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::collect_raw_sample(sys, components)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = components;
+        RawSystemSample {
+            timestamp_ms: chrono::Utc::now().timestamp_millis(),
+            cpu_total_pct: sys.global_cpu_usage(),
+            gpu_est_pct: sys.global_cpu_usage() * 0.4,
+            temp_c: None,
+            watts_est: 10.0,
+            memory_used_bytes: sys.used_memory(),
+            memory_total_bytes: sys.total_memory().max(1),
+            swap_used_bytes: sys.used_swap(),
+            disk_io_bytes_per_sec: 0,
+            processes: vec![],
+            capabilities: PlatformCapabilities {
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                supports_pause_signal: true,
+                temp_source: "Load model".into(),
+                has_battery: false,
+            },
+        }
+    }
+}
+
+pub fn refresh_sys(
+    sys: &mut sysinfo::System,
+    disks: &mut sysinfo::Disks,
+    components: &mut sysinfo::Components,
+) {
+    #[cfg(target_os = "macos")]
+    macos::refresh_sys(sys, disks, components);
+    #[cfg(target_os = "windows")]
+    windows::refresh_sys(sys, disks, components);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (disks, components);
+        sys.refresh_all();
+    }
+}
+
+pub fn pause_process(pid: u32) -> ActionOutcome {
+    #[cfg(target_os = "macos")]
+    return macos::pause_pid(pid);
+    #[cfg(target_os = "windows")]
+    return windows::pause_pid(pid);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = pid;
+        ActionOutcome { ok: false, message: "Unsupported platform".into() }
+    }
+}
+
+pub fn resume_process(pid: u32) -> ActionOutcome {
+    #[cfg(target_os = "macos")]
+    return macos::resume_pid(pid);
+    #[cfg(target_os = "windows")]
+    return windows::resume_pid(pid);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = pid;
+        ActionOutcome { ok: false, message: "Unsupported platform".into() }
+    }
+}
+
+pub fn terminate_process(pid: u32, force: bool) -> ActionOutcome {
+    #[cfg(target_os = "macos")]
+    return macos::terminate_pid(pid, force);
+    #[cfg(target_os = "windows")]
+    return windows::terminate_pid(pid, force);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (pid, force);
+        ActionOutcome { ok: false, message: "Unsupported platform".into() }
+    }
+}

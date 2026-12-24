@@ -1,0 +1,327 @@
+use crate::ai;
+use crate::engine::{diff::diff_snapshots, scorer::score_macro_sample};
+use crate::models::{
+    ActionOutcome, AiDiagnosisResponse, AppSettings, MacroTelemetry, ResourceSnapshot, SaveSettingsInput,
+    SnapshotDiff, SnapshotStats,
+};
+use crate::platform;
+use crate::storage::config::{get_api_key, load_settings, save_settings};
+use crate::storage::SnapshotStore;
+use chrono::Utc;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use sysinfo::{Components, Disks, System};
+use uuid::Uuid;
+
+pub struct HubState {
+    pub sys: Mutex<System>,
+    pub disks: Mutex<Disks>,
+    pub components: Mutex<Components>,
+    pub history: Mutex<HashMap<String, Vec<u8>>>,
+    pub latest: Mutex<Option<MacroTelemetry>>,
+    pub store: Mutex<SnapshotStore>,
+    pub settings: Mutex<AppSettings>,
+    pub config_path: PathBuf,
+    pub last_snapshot_at: Mutex<Option<Instant>>,
+    pub last_spike_at: Mutex<Option<Instant>>,
+    pub paused_pids: Mutex<HashSet<u32>>,
+}
+
+impl HubState {
+    pub fn new(app_dir: PathBuf) -> Result<Self, String> {
+        let db_path = app_dir.join("snapshots.sqlite");
+        let config_path = app_dir.join("settings.json");
+        let store = SnapshotStore::open(&db_path).map_err(|e| e.to_string())?;
+        let settings = load_settings(&config_path);
+
+        // Automatically purge expired snapshots on startup based on max_retention_days
+        let _ = store.purge_older_than_days(settings.max_retention_days);
+
+        let mut sys = System::new_all();
+        let mut disks = Disks::new_with_refreshed_list();
+        let mut components = Components::new_with_refreshed_list();
+        platform::refresh_sys(&mut sys, &mut disks, &mut components);
+
+        let initial_sample = platform::collect_raw_sample(&sys, &components);
+        let mut history = HashMap::new();
+        let initial_telemetry = score_macro_sample(
+            &initial_sample,
+            settings.marathon_threshold_mins as u64 * 60,
+            &mut history,
+        );
+
+        // Record an initial baseline snapshot if database is empty
+        if store.stats().map(|s| s.total_count).unwrap_or(0) == 0 {
+            let _ = store.insert(snapshot_from_telemetry(&initial_telemetry, "baseline"));
+        }
+
+        Ok(Self {
+            sys: Mutex::new(sys),
+            disks: Mutex::new(disks),
+            components: Mutex::new(components),
+            history: Mutex::new(history),
+            latest: Mutex::new(Some(initial_telemetry)),
+            store: Mutex::new(store),
+            settings: Mutex::new(settings),
+            config_path,
+            last_snapshot_at: Mutex::new(Some(Instant::now())),
+            last_spike_at: Mutex::new(None),
+            paused_pids: Mutex::new(HashSet::new()),
+        })
+    }
+
+    pub fn sample_now(&self) -> MacroTelemetry {
+        {
+            let mut sys = self.sys.lock().unwrap();
+            let mut disks = self.disks.lock().unwrap();
+            let mut comps = self.components.lock().unwrap();
+            platform::refresh_sys(&mut sys, &mut disks, &mut comps);
+        }
+
+        let raw = {
+            let sys = self.sys.lock().unwrap();
+            let comps = self.components.lock().unwrap();
+            platform::collect_raw_sample(&sys, &comps)
+        };
+
+        let settings = self.settings.lock().unwrap().clone();
+        let mut history = self.history.lock().unwrap();
+        let mut telemetry = score_macro_sample(
+            &raw,
+            settings.marathon_threshold_mins as u64 * 60,
+            &mut history,
+        );
+
+        let paused = self.paused_pids.lock().unwrap();
+        for app in &mut telemetry.apps {
+            if app.children.iter().any(|c| paused.contains(&c.pid)) {
+                app.is_paused = true;
+            }
+        }
+        drop(paused);
+
+        *self.latest.lock().unwrap() = Some(telemetry.clone());
+        self.maybe_auto_capture(&telemetry, &settings);
+        telemetry
+    }
+
+    /// 100% automatic snapshot scheduler + optional spike capture + automatic retention TTL enforcement.
+    fn maybe_auto_capture(&self, telemetry: &MacroTelemetry, settings: &AppSettings) {
+        let interval = Duration::from_secs(settings.auto_snapshot_minutes.max(1) as u64 * 60);
+        let due_scheduled = {
+            let last = self.last_snapshot_at.lock().unwrap();
+            last.map(|t| t.elapsed() >= interval).unwrap_or(true)
+        };
+
+        let spike_kind = if settings.auto_capture_spikes && telemetry.macro_score >= 78 {
+            let last_sp = self.last_spike_at.lock().unwrap();
+            let cooled = last_sp
+                .map(|t| t.elapsed() >= Duration::from_secs(600))
+                .unwrap_or(true);
+            if cooled {
+                Some(if telemetry.apps.iter().any(|a| a.is_marathon_alert) {
+                    "spike_marathon"
+                } else {
+                    "spike_thermal"
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(kind) = spike_kind {
+            let snap = snapshot_from_telemetry(telemetry, kind);
+            let store = self.store.lock().unwrap();
+            let _ = store.insert(snap);
+            let _ = store.purge_older_than_days(settings.max_retention_days);
+            *self.last_spike_at.lock().unwrap() = Some(Instant::now());
+            *self.last_snapshot_at.lock().unwrap() = Some(Instant::now());
+        } else if due_scheduled {
+            let snap = snapshot_from_telemetry(telemetry, "scheduled");
+            let store = self.store.lock().unwrap();
+            let _ = store.insert(snap);
+            let _ = store.purge_older_than_days(settings.max_retention_days);
+            *self.last_snapshot_at.lock().unwrap() = Some(Instant::now());
+        }
+    }
+
+    pub fn get_latest(&self) -> MacroTelemetry {
+        if let Some(t) = self.latest.lock().unwrap().clone() {
+            return t;
+        }
+        self.sample_now()
+    }
+
+    pub fn list_snapshots(&self, limit: usize) -> Vec<ResourceSnapshot> {
+        self.store
+            .lock()
+            .unwrap()
+            .list_recent(limit)
+            .unwrap_or_default()
+    }
+
+    pub fn diff_by_ids(&self, base_id: &str, target_id: &str) -> Result<SnapshotDiff, String> {
+        let store = self.store.lock().unwrap();
+        let base = store
+            .get_by_id(base_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Base snapshot not found".to_string())?;
+        let target = store
+            .get_by_id(target_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Target snapshot not found".to_string())?;
+        Ok(diff_snapshots(&base, &target))
+    }
+
+    /// Manual "Clean > 7 days" (or arbitrary days) cleanup command.
+    pub fn cleanup_older_than(&self, days: u32) -> Result<usize, String> {
+        let store = self.store.lock().unwrap();
+        store.purge_older_than_days(days).map_err(|e| e.to_string())
+    }
+
+    /// One-click "Clear All Saved Snapshots" command.
+    pub fn clear_all_snapshots(&self) -> Result<usize, String> {
+        let store = self.store.lock().unwrap();
+        store.clear_all().map_err(|e| e.to_string())
+    }
+
+    pub fn snapshot_stats(&self) -> SnapshotStats {
+        self.store.lock().unwrap().stats().unwrap_or(SnapshotStats {
+            total_count: 0,
+            total_bytes: 0,
+            oldest_ms: None,
+        })
+    }
+
+    pub fn get_settings(&self) -> AppSettings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    pub fn update_settings(&self, input: SaveSettingsInput) -> Result<AppSettings, String> {
+        let updated = save_settings(&self.config_path, input)?;
+        // Immediately enforce the newly configured retention window
+        {
+            let store = self.store.lock().unwrap();
+            let _ = store.purge_older_than_days(updated.max_retention_days);
+        }
+        *self.settings.lock().unwrap() = updated.clone();
+        Ok(updated)
+    }
+
+    pub async fn diagnose_with_ai(
+        &self,
+        base_snapshot_id: Option<String>,
+        target_snapshot_id: Option<String>,
+        focus_app_id: Option<String>,
+    ) -> AiDiagnosisResponse {
+        let settings = self.get_settings();
+        let key = get_api_key();
+        let live = self.get_latest();
+
+        let diff = match (base_snapshot_id, target_snapshot_id) {
+            (Some(b), Some(t)) => self.diff_by_ids(&b, &t).ok(),
+            _ => None,
+        };
+
+        ai::run_diagnosis(
+            &settings,
+            key,
+            &live,
+            diff.as_ref(),
+            focus_app_id.as_deref(),
+            &settings.language,
+        )
+        .await
+    }
+
+    pub fn pause_app_family(&self, family_id: &str) -> ActionOutcome {
+        let latest = self.get_latest();
+        if let Some(app) = latest.apps.iter().find(|a| a.id == family_id) {
+            if app.is_protected {
+                return ActionOutcome {
+                    ok: false,
+                    message: "受保护的系统核心进程禁止暂停".into(),
+                };
+            }
+            let mut paused_any = false;
+            let mut last_msg = String::new();
+            let mut pids = self.paused_pids.lock().unwrap();
+            for child in app.children.iter().take(4) {
+                if !child.is_protected {
+                    let res = platform::pause_process(child.pid);
+                    if res.ok {
+                        pids.insert(child.pid);
+                        paused_any = true;
+                    }
+                    last_msg = res.message;
+                }
+            }
+            return ActionOutcome {
+                ok: paused_any,
+                message: if paused_any {
+                    format!("已温和暂停「{}」(SIGSTOP)，进度已保留", app.name)
+                } else {
+                    last_msg
+                },
+            };
+        }
+        ActionOutcome {
+            ok: false,
+            message: "未找到目标应用，可能已退出".into(),
+        }
+    }
+
+    pub fn resume_app_family(&self, family_id: &str) -> ActionOutcome {
+        let latest = self.get_latest();
+        if let Some(app) = latest.apps.iter().find(|a| a.id == family_id) {
+            let mut resumed_any = false;
+            let mut pids = self.paused_pids.lock().unwrap();
+            for child in &app.children {
+                let res = platform::resume_process(child.pid);
+                if res.ok {
+                    pids.remove(&child.pid);
+                    resumed_any = true;
+                }
+            }
+            return ActionOutcome {
+                ok: resumed_any,
+                message: if resumed_any {
+                    format!("已恢复运行「{}」(SIGCONT)", app.name)
+                } else {
+                    "未能恢复该应用（或已不在暂停状态）".into()
+                },
+            };
+        }
+        ActionOutcome {
+            ok: false,
+            message: "未找到目标应用".into(),
+        }
+    }
+
+    pub fn terminate_pid_safe(&self, pid: u32, force: bool) -> ActionOutcome {
+        self.paused_pids.lock().unwrap().remove(&pid);
+        platform::terminate_process(pid, force)
+    }
+}
+
+fn snapshot_from_telemetry(t: &MacroTelemetry, trigger_kind: &str) -> ResourceSnapshot {
+    ResourceSnapshot {
+        id: Uuid::new_v4().to_string(),
+        created_at_ms: Utc::now().timestamp_millis(),
+        trigger_kind: trigger_kind.to_string(),
+        macro_score: t.macro_score,
+        headroom_pct: t.headroom_pct,
+        temp_c: t.temp_c,
+        thermal_state: t.thermal_state.clone(),
+        cpu_total_pct: t.cpu_total_pct,
+        memory_pressure_pct: t.memory_pressure_pct,
+        swap_used_bytes: t.swap_used_bytes,
+        disk_io_bytes_per_sec: t.disk_io_bytes_per_sec,
+        top_apps: t.apps.iter().take(12).cloned().collect(),
+        approx_bytes: 0,
+    }
+}

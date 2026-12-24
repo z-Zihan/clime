@@ -1,0 +1,37 @@
+[package]
+name = "thermal-sentinel"
+version = "0.1.0"
+description = "Cross-platform macro system pressure monitor, auto-snapshot timeline, and AI diagnostics assistant for macOS and Windows."
+authors = ["zZiHan <zzihanaini@gmail.com>"]
+edition = "2021"
+
+[lib]
+name = "thermal_sentinel_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.33"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Power", "Win32_System_SystemInformation", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3"
