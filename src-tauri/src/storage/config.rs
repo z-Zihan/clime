@@ -5,12 +5,12 @@ const KEYRING_SERVICE: &str = "com.zzihan.clime";
 const KEYRING_ACCOUNT: &str = "ai_provider_api_key";
 
 pub fn load_settings(config_path: &Path) -> AppSettings {
-    let mut settings = std::fs::read_to_string(config_path)
+    // Read persisted settings without synchronously decrypting OS Keychain on launch,
+    // avoiding macOS Keychain ACL authorization stalls during startup or after app re-signing.
+    std::fs::read_to_string(config_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-        .unwrap_or_default();
-    settings.has_api_key = has_stored_api_key();
-    settings
+        .unwrap_or_default()
 }
 
 pub fn save_settings(

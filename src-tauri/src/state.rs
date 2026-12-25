@@ -432,18 +432,24 @@ impl HubState {
                 self.log_event("warn", "process", format!("Blocked pause on protected app {}", app.name), None);
                 return outcome;
             }
-            let mut paused_any = false;
-            let mut last_msg = String::new();
-            let mut pids = self.paused_pids.lock().unwrap();
-            for child in app.children.iter().take(4) {
-                if !child.is_protected {
-                    let res = platform::pause_process(child.pid);
-                    if res.ok {
-                        pids.insert(child.pid);
-                        paused_any = true;
+            let paused_any;
+            let last_msg;
+            {
+                let mut pids = self.paused_pids.lock().unwrap();
+                let mut any = false;
+                let mut msg = String::new();
+                for child in app.children.iter().take(4) {
+                    if !child.is_protected {
+                        let res = platform::pause_process(child.pid);
+                        if res.ok {
+                            pids.insert(child.pid);
+                            any = true;
+                        }
+                        msg = res.message;
                     }
-                    last_msg = res.message;
                 }
+                paused_any = any;
+                last_msg = msg;
             }
             let outcome = ActionOutcome {
                 ok: paused_any,

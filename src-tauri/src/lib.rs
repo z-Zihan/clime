@@ -437,13 +437,12 @@ fn resize_popover(
 }
 
 #[tauri::command]
-fn collapse_to_menubar(
-    app: tauri::AppHandle,
-    hub: State<'_, AppHub>,
-    anchor: State<'_, SavedTrayAnchor>,
-) {
+fn collapse_to_menubar(app: tauri::AppHandle, hub: State<'_, AppHub>) {
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.hide();
+    }
+    if let Some(pop) = app.get_webview_window("popover") {
+        let _ = pop.hide();
     }
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -455,15 +454,6 @@ fn collapse_to_menubar(
         None,
     );
     let _ = app.emit("logs-updated", ());
-
-    if let Some(pop) = app.get_webview_window("popover") {
-        configure_macos_popover(&pop);
-        if let Some(saved) = *anchor.0.lock().unwrap() {
-            position_popover_under_tray(&pop, saved.rect, saved.click_pos);
-        }
-        let _ = pop.show();
-        let _ = pop.set_focus();
-    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -632,6 +622,13 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            #[cfg(target_os = "macos")]
+            if let Some(tray) = app.tray_by_id("clime-tray") {
+                let initial = app.state::<AppHub>().0.get_latest();
+                let _ = tray.set_visible(true);
+                let _ = tray.set_title(Some(format!(" {}", initial.macro_score)));
+            }
+
             // Configure popover as cross-Space non-activating NSPanel (main remains a native desktop app)
             if let Some(pop) = app.get_webview_window("popover") {
                 configure_macos_popover(&pop);
@@ -707,6 +704,11 @@ pub fn run() {
             resize_popover,
             collapse_to_menubar,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Clime");
+        .build(tauri::generate_context!())
+        .expect("error while building Clime")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Reopen { .. } = event {
+                hide_popover_and_focus_main(app_handle, None, None);
+            }
+        });
 }
