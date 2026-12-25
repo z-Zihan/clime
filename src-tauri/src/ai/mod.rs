@@ -456,15 +456,16 @@ fn parse_ai_content_or_prose(
     raw: &str,
     _language: &str,
 ) -> (String, Vec<String>, Vec<AiActionSuggestion>) {
+    let cleaned_raw = strip_think_tags(raw);
     // Extract outermost JSON object even if wrapped in markdown fences or explanatory prose
-    let candidate = if let (Some(l), Some(r)) = (raw.find('{'), raw.rfind('}')) {
+    let candidate = if let (Some(l), Some(r)) = (cleaned_raw.find('{'), cleaned_raw.rfind('}')) {
         if r > l {
-            &raw[l..=r]
+            &cleaned_raw[l..=r]
         } else {
-            raw.trim()
+            cleaned_raw.trim()
         }
     } else {
-        raw.trim()
+        cleaned_raw.trim()
     };
 
     if let Ok(val) = serde_json::from_str::<Value>(candidate) {
@@ -511,7 +512,7 @@ fn parse_ai_content_or_prose(
     }
 
     // If the model replied in clean prose/markdown rather than JSON, show its REAL answer directly!
-    (raw.trim().to_string(), vec![], vec![])
+    (cleaned_raw.trim().to_string(), vec![], vec![])
 }
 
 fn build_offline_diagnosis(
