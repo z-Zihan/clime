@@ -518,3 +518,56 @@ html.native-popover .popover-frame {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
   z-index: 120;
 }
+
+/* Ant Design X + React-Markdown rich typography inside AI Diagnostics */
+.clime-md {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--txt);
+}
+.clime-md p {
+  margin: 0 0 8px;
+}
+.clime-md p:last-child {
+  margin-bottom: 0;
+}
+.clime-md ul,
+.clime-md ol {
+  margin: 4px 0 8px 18px;
+  padding: 0;
+}
+.clime-md li {
+  margin: 3px 0;
+}
+.clime-md code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+}
+.clime-md pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+}
+.clime-md pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.clime-md strong {
+  color: var(--txt);
+  font-weight: 700;
+}
+@keyframes clime-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.clime-spin {
+  animation: clime-spin 0.9s linear infinite;
+}

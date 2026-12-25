@@ -13,6 +13,34 @@ pub struct ConnectionTestResult {
     pub message: String,
 }
 
+/// Builds candidate OpenAI-compatible `/chat/completions` endpoints from a user-supplied base URL.
+/// Bare gateway roots like `https://api-gateway.glm.ai` automatically prioritize `/v1/chat/completions`,
+/// eliminating HTTP 404/405 errors when users omit `/v1`.
+fn candidate_endpoints(base_url: &str) -> Vec<String> {
+    let clean = base_url.trim().trim_end_matches('/');
+    if clean.is_empty() {
+        return vec![];
+    }
+    if clean.ends_with("/chat/completions") {
+        return vec![clean.to_string()];
+    }
+    // Check whether URL already has a path after scheme://host
+    let has_path = clean
+        .split_once("://")
+        .map(|(_, rest)| rest.contains('/'))
+        .unwrap_or(false);
+
+    if !has_path {
+        vec![
+            format!("{clean}/v1/chat/completions"),
+            format!("{clean}/chat/completions"),
+            format!("{clean}/v4/chat/completions"),
+        ]
+    } else {
+        vec![format!("{clean}/chat/completions")]
+    }
+}
+
 /// Sends a tiny real chat-completion probe to verify baseUrl + model + API key connectivity.
 pub async fn test_connection(settings: &AppSettings, api_key: Option<String>) -> ConnectionTestResult {
     let started = Instant::now();
@@ -39,7 +67,6 @@ pub async fn test_connection(settings: &AppSettings, api_key: Option<String>) ->
         };
     }
 
-    let endpoint = format!("{}/chat/completions", settings.base_url.trim_end_matches('/'));
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
@@ -54,56 +81,66 @@ pub async fn test_connection(settings: &AppSettings, api_key: Option<String>) ->
         }
     };
 
-    let req = http_post_chat(
-        &client,
-        &endpoint,
-        settings,
-        api_key.as_deref(),
-        &[json!({ "role": "user", "content": "Reply with exact word: OK" })],
-        Some(16),
-    );
+    let endpoints = candidate_endpoints(&settings.base_url);
+    let mut last_err = String::new();
 
-    match req.send().await {
-        Ok(resp) => {
-            let status = resp.status();
-            let body_text = resp.text().await.unwrap_or_default();
-            let latency_ms = started.elapsed().as_millis() as u64;
-            if !status.is_success() {
-                let snippet = truncate_error_body(&body_text);
-                return ConnectionTestResult {
-                    ok: false,
-                    latency_ms,
-                    message: format!("HTTP {} from {}: {}", status.as_u16(), endpoint, snippet),
-                };
-            }
-            match serde_json::from_str::<Value>(&body_text) {
-                Ok(body) => {
-                    if extract_message_text(&body).is_some() {
-                        ConnectionTestResult {
-                            ok: true,
-                            latency_ms,
-                            message: format!("Connected to {} ({}ms)", settings.model, latency_ms),
+    for endpoint in &endpoints {
+        let req = http_post_chat(
+            &client,
+            endpoint,
+            settings,
+            api_key.as_deref(),
+            &[json!({ "role": "user", "content": "Reply with exact word: OK" })],
+            Some(16),
+        );
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let body_text = resp.text().await.unwrap_or_default();
+                let latency_ms = started.elapsed().as_millis() as u64;
+                if status.is_success() {
+                    match serde_json::from_str::<Value>(&body_text) {
+                        Ok(body) => {
+                            if extract_message_text(&body).is_some() {
+                                return ConnectionTestResult {
+                                    ok: true,
+                                    latency_ms,
+                                    message: format!(
+                                        "Connected to {} via {} ({}ms)",
+                                        settings.model, endpoint, latency_ms
+                                    ),
+                                };
+                            }
+                            last_err = format!("HTTP 200 from {endpoint} but empty assistant content");
                         }
-                    } else {
-                        ConnectionTestResult {
-                            ok: false,
-                            latency_ms,
-                            message: format!("HTTP 200 from {} but empty assistant content", endpoint),
+                        Err(e) => {
+                            last_err = format!("Invalid JSON response from {endpoint}: {e}");
                         }
                     }
+                } else {
+                    last_err = format!(
+                        "HTTP {} from {}: {}",
+                        status.as_u16(),
+                        endpoint,
+                        truncate_error_body(&body_text)
+                    );
+                    // Retry next candidate only on 404/405 path mismatches
+                    if status.as_u16() != 404 && status.as_u16() != 405 {
+                        break;
+                    }
                 }
-                Err(e) => ConnectionTestResult {
-                    ok: false,
-                    latency_ms,
-                    message: format!("Invalid JSON response from {endpoint}: {e}"),
-                },
+            }
+            Err(e) => {
+                last_err = format!("Network error calling {endpoint}: {e}");
+                break;
             }
         }
-        Err(e) => ConnectionTestResult {
-            ok: false,
-            latency_ms: started.elapsed().as_millis() as u64,
-            message: format!("Network error calling {endpoint}: {e}"),
-        },
+    }
+
+    ConnectionTestResult {
+        ok: false,
+        latency_ms: started.elapsed().as_millis() as u64,
+        message: last_err,
     }
 }
 
@@ -324,37 +361,54 @@ async fn call_chat_completion(
     messages: Vec<Value>,
     max_tokens: Option<u32>,
 ) -> Result<String, String> {
-    let endpoint = format!("{}/chat/completions", settings.base_url.trim_end_matches('/'));
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(45))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    let resp = http_post_chat(&client, &endpoint, settings, api_key, &messages, max_tokens)
-        .send()
-        .await
-        .map_err(|e| format!("请求接口失败 ({endpoint}): {e}"))?;
+    let endpoints = candidate_endpoints(&settings.base_url);
+    let mut last_err = String::new();
 
-    let status = resp.status();
-    let body_text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取响应失败 ({endpoint}): {e}"))?;
+    for endpoint in &endpoints {
+        let resp = match http_post_chat(&client, endpoint, settings, api_key, &messages, max_tokens)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return Err(format!("请求接口失败 ({endpoint}): {e}")),
+        };
 
-    if !status.is_success() {
-        let snippet = truncate_error_body(&body_text);
-        return Err(format!("HTTP {} ({endpoint}): {}", status.as_u16(), snippet));
+        let status = resp.status();
+        let body_text = resp
+            .text()
+            .await
+            .map_err(|e| format!("读取响应失败 ({endpoint}): {e}"))?;
+
+        if status.is_success() {
+            let body: Value = serde_json::from_str(&body_text)
+                .map_err(|e| format!("响应不是有效 JSON ({endpoint}): {e}"))?;
+            if let Some(text) = extract_message_text(&body) {
+                return Ok(text);
+            }
+            last_err = format!(
+                "接口返回 200 但未找到有效内容 ({endpoint}): {}",
+                truncate_error_body(&body_text)
+            );
+        } else {
+            last_err = format!(
+                "HTTP {} ({}): {}",
+                status.as_u16(),
+                endpoint,
+                truncate_error_body(&body_text)
+            );
+            // Only try alternate path prefix if server returned 404/405 route mismatch
+            if status.as_u16() != 404 && status.as_u16() != 405 {
+                return Err(last_err);
+            }
+        }
     }
 
-    let body: Value = serde_json::from_str(&body_text)
-        .map_err(|e| format!("响应不是有效 JSON ({endpoint}): {e}"))?;
-
-    extract_message_text(&body).ok_or_else(|| {
-        format!(
-            "接口返回 200 但未找到有效内容 (choices[0].message.content 为空): {}",
-            truncate_error_body(&body_text)
-        )
-    })
+    Err(last_err)
 }
 
 fn extract_message_text(body: &Value) -> Option<String> {
@@ -570,5 +624,23 @@ fn build_offline_diagnosis(
         actions,
         redacted_payload_preview: redacted_json,
         estimated_tokens: est_tokens,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prioritizes_v1_for_bare_gateway_urls_and_parses_prose() {
+        let eps = candidate_endpoints("https://api-gateway.glm.ai");
+        assert_eq!(eps[0], "https://api-gateway.glm.ai/v1/chat/completions");
+        assert_eq!(eps[1], "https://api-gateway.glm.ai/chat/completions");
+
+        let versioned = candidate_endpoints("https://api.deepseek.com/v1/");
+        assert_eq!(versioned, vec!["https://api.deepseek.com/v1/chat/completions"]);
+
+        let (sum, _, _) = parse_ai_content_or_prose("<think>thinking</think>\nCPU load is driven by ZCode.", "en-US");
+        assert_eq!(sum, "CPU load is driven by ZCode.");
     }
 }

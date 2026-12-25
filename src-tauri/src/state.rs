@@ -334,17 +334,25 @@ impl HubState {
         )
         .await;
 
-        self.log_event(
-            if res.used_offline_fallback { "warn" } else { "action" },
-            "ai",
-            format!(
-                "AI diagnosis via {} (tokens={}, fallback={})",
-                res.model_used, res.estimated_tokens, res.used_offline_fallback
-            ),
-            res.error_detail
-                .clone()
-                .or_else(|| focus_app_id.map(|id| format!("focus_app={id}"))),
-        );
+        // Record real HTTP/network/keychain failures as explicit `error` level so the user sees them immediately in App Logs!
+        if let Some(ref err) = res.error_detail {
+            self.log_event(
+                "error",
+                "ai",
+                format!("AI diagnosis failed ({}): {}", settings.model, err),
+                Some(format!("baseUrl={}", settings.base_url)),
+            );
+        } else {
+            self.log_event(
+                "action",
+                "ai",
+                format!(
+                    "AI diagnosis succeeded via {} (tokens={})",
+                    res.model_used, res.estimated_tokens
+                ),
+                focus_app_id.map(|id| format!("focus_app={id}")),
+            );
+        }
         res
     }
 

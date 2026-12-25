@@ -1,11 +1,31 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import { Bubble, Prompts, Sender, ThoughtChain } from "@ant-design/x";
+import type { BubbleItemType, ThoughtChainItemType } from "@ant-design/x";
+import { Alert, Button, Card, ConfigProvider, Space, Tag, theme as antdTheme } from "antd";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  Cpu,
+  Flame,
+  Loader2,
+  PauseCircle,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  TrendingUp,
+  XCircle,
+  Zap,
+} from "lucide-react";
 import { api } from "../api/bridge";
-import type { AiDiagnosisResponse, AppSettings, DetailTab } from "../types/telemetry";
+import type { AiDiagnosisResponse, AppSettings, ResolvedTheme } from "../types/telemetry";
 import { useI18n } from "../i18n";
-import { IconPause, IconSliders, IconSpark, IconXCircle } from "./Icons";
 
 interface AiDiagnosticsViewProps {
   settings: AppSettings;
+  resolvedTheme: ResolvedTheme;
   diagnosis: AiDiagnosisResponse | null;
   loading: boolean;
   focusAppId: string | null;
@@ -15,8 +35,22 @@ interface AiDiagnosticsViewProps {
   onRecordUiAction?: (action: string, detail?: string) => void;
 }
 
+interface ChatMessage {
+  id: string;
+  role: "user" | "ai" | "error";
+  text: string;
+  model?: string;
+}
+
+const MarkdownContent: React.FC<{ text: string }> = ({ text }) => (
+  <div className="clime-md">
+    <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+  </div>
+);
+
 export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
   settings,
+  resolvedTheme,
   diagnosis,
   loading,
   focusAppId,
@@ -28,15 +62,20 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
   const { t, lang } = useI18n();
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
-  const [chat, setChat] = useState<
-    Array<{ role: "user" | "ai" | "error"; text: string; model?: string }>
-  >([]);
+  const [chat, setChat] = useState<ChatMessage[]>([]);
 
-  const handleAsk = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = question.trim();
+  const isZh = lang === "zh-CN";
+  const isDark = resolvedTheme === "dark";
+
+  const sendFollowup = async (rawText: string) => {
+    const q = rawText.trim();
     if (!q || asking) return;
-    setChat((prev) => [...prev, { role: "user", text: q }]);
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: "user",
+      text: q,
+    };
+    setChat((prev) => [...prev, userMsg]);
     setQuestion("");
     setAsking(true);
     onRecordUiAction?.("submit_ai_followup", q.slice(0, 80));
@@ -49,16 +88,22 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
       if (res.ok && res.reply.trim()) {
         setChat((prev) => [
           ...prev,
-          { role: "ai", text: res.reply, model: res.modelUsed },
+          {
+            id: `a-${Date.now()}`,
+            role: "ai",
+            text: res.reply,
+            model: res.modelUsed,
+          },
         ]);
       } else {
         setChat((prev) => [
           ...prev,
           {
+            id: `e-${Date.now()}`,
             role: "error",
             text:
               res.errorDetail ||
-              (lang === "zh-CN"
+              (isZh
                 ? "调用大模型失败，请检查「模型与设置」中的接口 URL、模型名和 API Key。"
                 : "Model request failed. Verify Base URL, model name, and API Key in Settings."),
           },
@@ -68,6 +113,7 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
       setChat((prev) => [
         ...prev,
         {
+          id: `e-${Date.now()}`,
           role: "error",
           text: err instanceof Error ? err.message : String(err),
         },
@@ -77,220 +123,428 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
     }
   };
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div className="surface-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 730 }}>{t.ai.title}</div>
-            <div style={{ fontSize: 12, color: "var(--dim)", marginTop: 2 }}>{t.ai.subtitle}</div>
-          </div>
-          <div style={{ display: "flex", gap: 7 }}>
-            <button
-              className="btn sm"
-              onClick={() => {
-                onRecordUiAction?.("open_ai_settings", settings.model);
-                onGoSettings();
-              }}
-              data-testid="ai-model-badge"
-            >
-              <IconSliders size={12} /> {t.ai.currentModel}: {settings.model}
-            </button>
-            <button
-              className="btn ai sm"
-              onClick={() => {
-                onRecordUiAction?.("click_rerun_ai_diagnosis", settings.model);
-                onRunDiagnosis();
-              }}
-              disabled={loading}
-            >
-              <IconSpark size={12} /> {loading ? t.ai.running : t.ai.rerun}
-            </button>
-          </div>
-        </div>
+  const starterPrompts = useMemo(
+    () => [
+      {
+        key: "hot-lag",
+        icon: <Flame size={15} color="#f97316" />,
+        label: isZh ? "为什么现在机身发热或卡顿？" : "Why is my Mac running hot or slow right now?",
+      },
+      {
+        key: "safe-pause",
+        icon: <Cpu size={15} color="#6366f1" />,
+        label: isZh ? "Top 1 进程能安全暂停吗？" : "Is the #1 top consumer safe to pause?",
+      },
+      {
+        key: "snap-diff",
+        icon: <TrendingUp size={15} color="#0ea5e9" />,
+        label: isZh ? "解读最近自动快照的负载变化" : "Explain the recent auto-snapshot load shift",
+      },
+      {
+        key: "cool-down",
+        icon: <Zap size={15} color="#22c55e" />,
+        label: isZh ? "给出立刻降温的优化顺序" : "Give me a fast cool-down action order",
+      },
+    ],
+    [isZh]
+  );
 
-        {diagnosis?.usedOfflineFallback && (
+  const thoughtItems: ThoughtChainItemType[] = useMemo(() => {
+    const modelRunning = loading || asking;
+    const hasErr = Boolean(diagnosis?.errorDetail) && !loading;
+    const isLiveLlm = Boolean(diagnosis && !diagnosis.usedOfflineFallback);
+    return [
+      {
+        key: "collect",
+        icon: <CheckCircle2 size={14} color="#22c55e" />,
+        title: isZh ? "采集实时遥测与快照差值" : "Collected live telemetry & snapshot diff",
+        description: isZh ? "已完成进程家族归并、热力/内存/磁盘综合打分" : "Aggregated process families and system pressure score",
+        status: "success",
+      },
+      {
+        key: "reason",
+        icon: modelRunning ? (
+          <Loader2 size={14} className="clime-spin" color="#6366f1" />
+        ) : hasErr ? (
+          <AlertTriangle size={14} color="#ef4444" />
+        ) : (
+          <Sparkles size={14} color="#6366f1" />
+        ),
+        title: isLiveLlm
+          ? isZh
+            ? `真实模型深度推理 · ${diagnosis?.modelUsed}`
+            : `Live LLM diagnosis · ${diagnosis?.modelUsed}`
+          : modelRunning
+            ? isZh
+              ? `正在请求模型 (${settings.model})...`
+              : `Querying model (${settings.model})...`
+            : isZh
+              ? `未连上模型 (${settings.model})`
+              : `Model unavailable (${settings.model})`,
+        description: hasErr
+          ? diagnosis?.errorDetail
+          : isLiveLlm
+            ? isZh
+              ? "已基于实时进程树与快照上下文生成诊断"
+              : "Generated analysis from live process tree and snapshot context"
+            : settings.baseUrl,
+        status: modelRunning ? "loading" : isLiveLlm ? "success" : "error",
+        collapsible: Boolean(diagnosis?.breakdown?.length),
+        content: diagnosis?.breakdown?.length ? (
+          <ul style={{ margin: "4px 0 0 16px", padding: 0, fontSize: 12, lineHeight: 1.65 }}>
+            {diagnosis.breakdown.map((b, i) => (
+              <li key={i}>{b}</li>
+            ))}
+          </ul>
+        ) : undefined,
+      },
+    ];
+  }, [diagnosis, loading, asking, settings.model, settings.baseUrl, isZh]);
+
+  const bubbleItems: BubbleItemType[] = useMemo(
+    () =>
+      chat.map((m) => ({
+        key: m.id,
+        role: m.role === "user" ? "user" : m.role === "error" ? "error" : "ai",
+        placement: m.role === "user" ? "end" : "start",
+        shape: "corner",
+        variant: m.role === "user" ? "filled" : "outlined",
+        content: m.text,
+        footer:
+          m.role === "ai" && m.model ? (
+            <span style={{ fontSize: 11, color: "var(--muted)", fontFamily: "var(--font-mono)" }}>
+              {m.model}
+            </span>
+          ) : undefined,
+      })),
+    [chat]
+  );
+
+  return (
+    <ConfigProvider
+      theme={{
+        algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+        token: {
+          borderRadius: 12,
+          colorPrimary: "#6366f1",
+          fontFamily: "var(--font-sans)",
+        },
+      }}
+    >
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }} data-testid="ai-diagnostics-view">
+        {/* Top Studio Header */}
+        <Card
+          size="small"
+          style={{
+            background: "var(--surface)",
+            borderColor: "var(--line)",
+          }}
+        >
           <div
             style={{
-              padding: "10px 13px",
-              borderRadius: 10,
-              background: diagnosis.errorDetail ? "var(--danger-bg)" : "var(--surface-inset)",
-              border: `1px solid ${diagnosis.errorDetail ? "var(--danger-border)" : "var(--line)"}`,
-              fontSize: 12,
-              color: diagnosis.errorDetail ? "var(--danger-txt)" : "var(--dim)",
               display: "flex",
-              justifyContent: "space-between",
               alignItems: "center",
-              gap: 10,
+              justifyContent: "space-between",
               flexWrap: "wrap",
+              gap: 10,
             }}
-            data-testid="ai-fallback-banner"
           >
-            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-              <span>{t.ai.offlineNote}</span>
-              {diagnosis.errorDetail && (
-                <span className="mono" style={{ fontSize: 11, fontWeight: 600 }}>
-                  {diagnosis.errorDetail}
-                </span>
-              )}
-            </div>
-            <button
-              className="btn sm"
-              onClick={() => {
-                onRecordUiAction?.("click_switch_model_from_banner", settings.model);
-                onGoSettings();
-              }}
-            >
-              {t.ai.switchModel}
-            </button>
-          </div>
-        )}
-
-        {diagnosis ? (
-          <>
-            <div
-              style={{
-                background: "var(--ai-bg)",
-                border: "1px solid var(--ai-border)",
-                borderRadius: 12,
-                padding: "13px 15px",
-                fontSize: 13,
-                lineHeight: 1.65,
-                whiteSpace: "pre-wrap",
-              }}
-            >
+            <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
               <div
                 style={{
-                  fontSize: 11,
-                  fontWeight: 700,
-                  color: "var(--accent-ai)",
-                  marginBottom: 5,
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
+                  width: 36,
+                  height: 36,
+                  borderRadius: 11,
+                  background: "var(--ai-btn-bg)",
+                  display: "grid",
+                  placeItems: "center",
+                  color: "#fff",
+                  flexShrink: 0,
                 }}
               >
-                <span>{t.ai.rootCause}</span>
-                <span className="mono" style={{ fontWeight: 500, color: "var(--muted)" }}>
-                  {diagnosis.modelUsed}
-                </span>
+                <Sparkles size={18} />
               </div>
-              <div>{diagnosis.summary}</div>
+              <div>
+                <div style={{ fontSize: 15, fontWeight: 740, color: "var(--txt)" }}>
+                  {t.ai.title}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--dim)", marginTop: 2 }}>
+                  {t.ai.subtitle}
+                </div>
+              </div>
             </div>
 
+            <Space size={8} wrap>
+              <Button
+                size="small"
+                icon={<SlidersHorizontal size={13} />}
+                onClick={() => {
+                  onRecordUiAction?.("open_ai_settings", settings.model);
+                  onGoSettings();
+                }}
+                data-testid="ai-model-badge"
+              >
+                <span className="mono">{settings.model}</span>
+              </Button>
+              <Button
+                type="primary"
+                size="small"
+                loading={loading}
+                icon={<RefreshCw size={13} />}
+                onClick={() => {
+                  onRecordUiAction?.("click_rerun_ai_diagnosis", settings.model);
+                  onRunDiagnosis();
+                }}
+              >
+                {loading ? t.ai.running : t.ai.rerun}
+              </Button>
+            </Space>
+          </div>
+        </Card>
+
+        {/* Crisp Error Banner if real LLM failed */}
+        {diagnosis?.usedOfflineFallback && (
+          <Alert
+            type={diagnosis.errorDetail ? "error" : "warning"}
+            showIcon
+            icon={<AlertTriangle size={16} />}
+            message={
+              diagnosis.errorDetail
+                ? isZh
+                  ? "模型调用失败，已暂时展示离线基础分析"
+                  : "Model request failed — showing offline baseline"
+                : isZh
+                  ? "尚未配置在线模型，当前为离线基础分析"
+                  : "No online model configured — showing offline baseline"
+            }
+            description={diagnosis.errorDetail || t.ai.offlineNote}
+            action={
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                onClick={() => {
+                  onRecordUiAction?.("click_switch_model_from_banner", settings.model);
+                  onGoSettings();
+                }}
+              >
+                {t.ai.switchModel}
+              </Button>
+            }
+            data-testid="ai-fallback-banner"
+          />
+        )}
+
+        {/* Diagnostic Reasoning Chain (@ant-design/x ThoughtChain) */}
+        <Card
+          size="small"
+          style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+          styles={{ body: { padding: "10px 14px" } }}
+        >
+          <ThoughtChain items={thoughtItems} defaultExpandedKeys={["reason"]} line="dashed" />
+        </Card>
+
+        {/* Structured Diagnosis Result (Markdown Rendered) */}
+        {diagnosis ? (
+          <Card
+            size="small"
+            style={{
+              background: "var(--surface)",
+              borderColor: "var(--ai-border)",
+              boxShadow: isDark
+                ? "0 8px 28px rgba(0, 0, 0, 0.28)"
+                : "0 8px 24px rgba(79, 70, 229, 0.06)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 10,
+                paddingBottom: 8,
+                borderBottom: "1px solid var(--line)",
+              }}
+            >
+              <Space size={8}>
+                <Sparkles size={14} color="#6366f1" />
+                <span style={{ fontSize: 12.5, fontWeight: 700, color: "var(--txt)" }}>
+                  {t.ai.rootCause}
+                </span>
+              </Space>
+              <Tag color={diagnosis.usedOfflineFallback ? "orange" : "geekblue"} style={{ marginInlineEnd: 0 }}>
+                <span className="mono">{diagnosis.modelUsed}</span>
+              </Tag>
+            </div>
+
+            <MarkdownContent text={diagnosis.summary} />
+
             {diagnosis.breakdown.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12.5, color: "var(--dim)" }}>
+              <div
+                style={{
+                  marginTop: 12,
+                  paddingTop: 10,
+                  borderTop: "1px dashed var(--line)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                }}
+              >
                 {diagnosis.breakdown.map((line, i) => (
-                  <div key={i}>• {line}</div>
+                  <div key={i} style={{ fontSize: 12.5, color: "var(--dim)", lineHeight: 1.6 }}>
+                    <MarkdownContent text={`- ${line}`} />
+                  </div>
                 ))}
               </div>
             )}
 
             {diagnosis.actions.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ fontSize: 11.5, fontWeight: 640, color: "var(--muted)" }}>
+              <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--line)" }}>
+                <div style={{ fontSize: 12, fontWeight: 680, color: "var(--dim)", marginBottom: 9 }}>
                   {t.ai.actionsTitle}
                 </div>
-                {diagnosis.actions.map((act, idx) => (
-                  <div
-                    key={idx}
-                    style={{
-                      background: "var(--surface-inset)",
-                      border: "1px solid var(--line)",
-                      borderRadius: 11,
-                      padding: "11px 13px",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 12,
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: 12.5, fontWeight: 650, color: "var(--txt)" }}>
-                        <span className={`tag ${act.priority === "P0" ? "tag-hot" : "tag-mem"}`} style={{ marginRight: 7 }}>
-                          {act.priority}
-                        </span>
-                        {act.title}
-                      </div>
-                      <div style={{ fontSize: 11.5, color: "var(--dim)", marginTop: 3 }}>
-                        {act.description}
-                      </div>
-                    </div>
-                    <button
-                      className={`btn sm ${act.priority === "P0" ? "hot" : ""}`}
-                      onClick={() => {
-                        onRecordUiAction?.(`click_ai_action_${act.actionType}`, act.title);
-                        onExecuteAction(act.actionType, act.targetFamilyId, act.targetPid);
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {diagnosis.actions.map((act, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        background: "var(--surface-inset)",
+                        border: "1px solid var(--line)",
+                        borderRadius: 11,
+                        padding: "11px 13px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
                       }}
                     >
-                      {act.actionType === "pause" ? <IconPause size={11} /> : <IconXCircle size={11} />}
-                      {act.actionType === "pause" ? t.detail.gentlePause : t.detail.killSingle}
-                    </button>
-                  </div>
-                ))}
+                      <div style={{ minWidth: 0 }}>
+                        <Space size={8} wrap style={{ marginBottom: 3 }}>
+                          <Tag
+                            color={act.priority === "P0" ? "volcano" : act.priority === "P1" ? "purple" : "blue"}
+                            style={{ marginInlineEnd: 0, fontWeight: 700 }}
+                          >
+                            {act.priority}
+                          </Tag>
+                          <span style={{ fontSize: 13, fontWeight: 650, color: "var(--txt)" }}>
+                            {act.title}
+                          </span>
+                        </Space>
+                        <div style={{ fontSize: 12, color: "var(--dim)", lineHeight: 1.55 }}>
+                          {act.description}
+                        </div>
+                      </div>
+                      <Button
+                        size="small"
+                        type={act.priority === "P0" ? "primary" : "default"}
+                        danger={act.priority === "P0"}
+                        icon={
+                          act.actionType === "pause" ? (
+                            <PauseCircle size={13} />
+                          ) : act.actionType === "terminate" ? (
+                            <XCircle size={13} />
+                          ) : (
+                            <ArrowUpRight size={13} />
+                          )
+                        }
+                        onClick={() => {
+                          onRecordUiAction?.(`click_ai_action_${act.actionType}`, act.title);
+                          onExecuteAction(act.actionType, act.targetFamilyId, act.targetPid);
+                        }}
+                      >
+                        {act.actionType === "pause" ? t.detail.gentlePause : t.detail.killSingle}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
-          </>
+          </Card>
         ) : (
-          <div style={{ padding: 24, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>
-            {loading ? t.ai.running : "—"}
-          </div>
+          <Card size="small" style={{ background: "var(--surface)", borderColor: "var(--line)" }}>
+            <div style={{ padding: 20, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>
+              {loading ? t.ai.running : "—"}
+            </div>
+          </Card>
         )}
 
-        {/* Real LLM Follow-up Conversation */}
-        {chat.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {chat.map((m, i) => (
-              <div
-                key={i}
-                style={{
-                  padding: "9px 12px",
-                  borderRadius: 10,
-                  fontSize: 12.5,
-                  lineHeight: 1.6,
-                  whiteSpace: "pre-wrap",
-                  background:
-                    m.role === "user"
-                      ? "var(--ai-bg)"
-                      : m.role === "error"
-                        ? "var(--danger-bg)"
-                        : "var(--surface-inset)",
-                  border:
-                    m.role === "error" ? "1px solid var(--danger-border)" : "1px solid var(--line)",
-                  color: m.role === "error" ? "var(--danger-txt)" : "var(--txt)",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 2 }}>
-                  <strong>{m.role === "user" ? "Q:" : m.role === "error" ? "Error:" : "AI:"}</strong>
-                  {m.model && (
-                    <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>
-                      {m.model}
-                    </span>
-                  )}
-                </div>
-                <div>{m.text}</div>
-              </div>
-            ))}
-          </div>
-        )}
+        {/* Quick Diagnostic Prompts (@ant-design/x Prompts) */}
+        <Prompts
+          title={isZh ? "快捷追问" : "Quick Follow-up Prompts"}
+          items={starterPrompts}
+          wrap
+          onItemClick={({ data }) => {
+            if (typeof data.label === "string" && !asking) {
+              void sendFollowup(data.label);
+            }
+          }}
+        />
 
-        <form onSubmit={handleAsk} style={{ display: "flex", gap: 8 }}>
-          <input
-            className="field-in"
+        {/* Real LLM Follow-up Conversation (@ant-design/x Bubble.List + Sender) */}
+        <Card
+          size="small"
+          style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+          styles={{ body: { display: "flex", flexDirection: "column", gap: 12 } }}
+        >
+          {chat.length > 0 && (
+            <Bubble.List
+              items={bubbleItems}
+              style={{ maxHeight: 380 }}
+              role={{
+                user: {
+                  placement: "end",
+                  shape: "corner",
+                  variant: "filled",
+                  styles: {
+                    content: {
+                      background: "var(--ai-bg)",
+                      border: "1px solid var(--ai-border)",
+                      color: "var(--txt)",
+                      maxWidth: "78%",
+                    },
+                  },
+                },
+                ai: {
+                  placement: "start",
+                  shape: "corner",
+                  variant: "outlined",
+                  contentRender: (content: string) => <MarkdownContent text={content} />,
+                  styles: {
+                    body: { width: "100%", maxWidth: "92%" },
+                    content: {
+                      background: "var(--surface-inset)",
+                      border: "1px solid var(--line)",
+                      color: "var(--txt)",
+                    },
+                  },
+                },
+                error: {
+                  placement: "start",
+                  shape: "corner",
+                  variant: "outlined",
+                  styles: {
+                    body: { width: "100%", maxWidth: "92%" },
+                    content: {
+                      background: "var(--danger-bg)",
+                      border: "1px solid var(--danger-border)",
+                      color: "var(--danger-txt)",
+                    },
+                  },
+                },
+              }}
+            />
+          )}
+
+          <Sender
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            disabled={asking}
+            loading={asking}
+            autoSize={{ minRows: 1, maxRows: 4 }}
             placeholder={t.ai.askPlaceholder}
-            data-testid="ai-followup-input"
+            onChange={(val) => setQuestion(val)}
+            onSubmit={(msg) => void sendFollowup(msg)}
           />
-          <button className="btn ai" type="submit" disabled={asking || !question.trim()} data-testid="ai-followup-send">
-            {asking ? "..." : t.ai.send}
-          </button>
-        </form>
+        </Card>
       </div>
-    </div>
+    </ConfigProvider>
   );
 };
-
-// Keep unused type referenced cleanly for consumers
-export type AiNavTab = DetailTab;

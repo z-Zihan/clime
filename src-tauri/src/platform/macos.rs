@@ -288,7 +288,6 @@ unsafe fn apply_continuous_rounded_corners(view: *mut libc::c_void, radius: f64)
     if view.is_null() {
         return;
     }
-    type MsgVoid = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void);
     type MsgBool = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, bool);
     type MsgPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> *mut libc::c_void;
     type MsgSetPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, *mut libc::c_void);

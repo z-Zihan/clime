@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api/bridge";
 import { I18nProvider, useI18n } from "./i18n";
 import type {
@@ -330,6 +330,22 @@ const SentinelAppInner: React.FC<{
             }}
           >
             <IconSliders size={13} /> {t.tabs.settings}
+            {logStats.errorCount > 0 && (
+              <span
+                className="mono"
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: "0 5px",
+                  borderRadius: 99,
+                  background: "var(--danger-bg)",
+                  color: "var(--danger-txt)",
+                  border: "1px solid var(--danger-border)",
+                }}
+              >
+                {logStats.errorCount}
+              </span>
+            )}
           </button>
         </nav>
 
@@ -502,6 +518,7 @@ const SentinelAppInner: React.FC<{
         {detailTab === "ai" && (
           <AiDiagnosticsView
             settings={settings}
+            resolvedTheme={resolvedTheme}
             diagnosis={diagnosis}
             loading={aiLoading}
             focusAppId={selectedAppId || null}
@@ -588,6 +605,7 @@ export const App: React.FC = () => {
   const [stats, setStats] = useState<SnapshotStats>({ totalCount: 0, totalBytes: 0, oldestMs: null });
   const [logs, setLogs] = useState<AppLogEntry[]>([]);
   const [logStats, setLogStats] = useState<LogStats>({ totalCount: 0, errorCount: 0, warnCount: 0, totalBytes: 0, oldestMs: null });
+  const logFilterRef = useRef<string | null>(null);
   const [diff, setDiff] = useState<SnapshotDiff | null>(null);
   const [diagnosis, setDiagnosis] = useState<AiDiagnosisResponse | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
@@ -608,8 +626,11 @@ export const App: React.FC = () => {
   };
 
   const refreshLogs = async (levelFilter?: string | null) => {
+    if (levelFilter !== undefined) {
+      logFilterRef.current = levelFilter;
+    }
     const [list, st] = await Promise.all([
-      api.listAppLogs(200, levelFilter ?? null),
+      api.listAppLogs(200, logFilterRef.current),
       api.getLogStats(),
     ]);
     setLogs(list);
@@ -768,15 +789,17 @@ export const App: React.FC = () => {
           return removed;
         }}
         onRefreshLogs={async (levelFilter) => {
-          await refreshLogs(levelFilter ?? null);
+          await refreshLogs(levelFilter === undefined ? null : levelFilter);
         }}
         onCleanupLogsOlderThan={async (days) => {
           const removed = await api.cleanupLogsOlderThan(days);
+          logFilterRef.current = null;
           await refreshLogs(null);
           return removed;
         }}
         onClearAllLogs={async () => {
           const removed = await api.clearAllLogs();
+          logFilterRef.current = null;
           await refreshLogs(null);
           return removed;
         }}
