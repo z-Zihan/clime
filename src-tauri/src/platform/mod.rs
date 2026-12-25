@@ -140,6 +140,19 @@ pub fn activate_macos_app() {
 pub fn activate_macos_app() {}
 
 #[cfg(target_os = "macos")]
+pub fn move_macos_window_to_active_screen(win: &tauri::WebviewWindow, anchor_x: f64, anchor_y: f64) {
+    let win_clone = win.clone();
+    let _ = win.run_on_main_thread(move || {
+        if let Ok(ptr) = win_clone.ns_window() {
+            macos::center_window_on_screen_if_offscreen(ptr, anchor_x, anchor_y);
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn move_macos_window_to_active_screen(_win: &tauri::WebviewWindow, _anchor_x: f64, _anchor_y: f64) {}
+
+#[cfg(target_os = "macos")]
 pub fn invalidate_macos_popover_shadow(win: &tauri::WebviewWindow) {
     if let Ok(ptr) = win.ns_window() {
         macos::invalidate_popover_shadow(ptr);
@@ -150,16 +163,28 @@ pub fn invalidate_macos_popover_shadow(win: &tauri::WebviewWindow) {
 pub fn invalidate_macos_popover_shadow(_win: &tauri::WebviewWindow) {}
 
 #[cfg(target_os = "macos")]
-pub fn anchor_macos_popover_under_mouse(win: &tauri::WebviewWindow) -> (f64, f64) {
-    if let Ok(ptr) = win.ns_window() {
-        return macos::anchor_popover_under_mouse(ptr);
-    }
-    (100.0, 30.0)
+pub fn current_macos_mouse_cocoa() -> (f64, f64) {
+    macos::current_mouse_cocoa()
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn anchor_macos_popover_under_mouse(_win: &tauri::WebviewWindow) -> (f64, f64) {
-    (100.0, 30.0)
+pub fn current_macos_mouse_cocoa() -> (f64, f64) {
+    (0.0, 0.0)
+}
+
+#[cfg(target_os = "macos")]
+pub fn anchor_macos_popover_for_click(win: &tauri::WebviewWindow) -> (f64, f64, f64, f64) {
+    if let Ok(ptr) = win.ns_window() {
+        if let Some(snap) = macos::anchor_popover_for_click(ptr) {
+            return (snap.left_x, snap.top_y, snap.anchor_center_x, snap.anchor_center_y);
+        }
+    }
+    (100.0, 30.0, 280.0, 0.0)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn anchor_macos_popover_for_click(_win: &tauri::WebviewWindow) -> (f64, f64, f64, f64) {
+    (100.0, 30.0, 280.0, 0.0)
 }
 
 #[cfg(target_os = "macos")]

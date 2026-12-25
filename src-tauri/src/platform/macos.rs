@@ -546,15 +546,71 @@ fn cf_dict_str(dict: *const libc::c_void, key: &str) -> Option<*const libc::c_vo
     if val.is_null() { None } else { Some(val) }
 }
 
-/// Measures the exact live macOS Menu Bar height (in Cocoa points) for the given screen.
-/// Uses `visibleFrame` when available (e.g. notch display 33pt), and falls back to WindowServer's
-/// live `kCGWindowLayer == 24` ("Menubar") window on secondary Displays with Separate Spaces
-/// where `visibleFrame` reports the full screen height (e.g. 30pt on external 4K HiDPI monitors).
-unsafe fn measure_screen_menubar_height(
-    screen: *mut libc::c_void,
-    frame: CocoaRect,
-    all_screens: *mut libc::c_void,
-) -> f64 {
+#[derive(Debug, Clone, Copy)]
+pub struct CocoaAnchorSnapshot {
+    pub left_x: f64,
+    pub top_y: f64,
+    pub anchor_center_x: f64,
+    pub anchor_center_y: f64,
+}
+
+/// Pure helper converting a Cocoa screen rect (bottom-left origin, +Y up) into its unique
+/// CoreGraphics top-down display rect (`+Y` down, primary screen top = 0).
+/// Guarantees unambiguous 1-to-1 matching even on vertically stacked or L-shaped identical monitors.
+fn cocoa_screen_to_cg_rect(frame: CocoaRect, primary_top_y: f64) -> CocoaRect {
+    CocoaRect {
+        origin: CocoaPoint {
+            x: frame.origin.x,
+            y: primary_top_y - (frame.origin.y + frame.size.height),
+        },
+        size: frame.size,
+    }
+}
+
+/// Pure geometry helper computing the clamped Cocoa popover frame (`NSRect`) inside a target screen,
+/// respecting: exact icon center X, exact Menu Bar height, Left/Right Dock insets, and small-screen height limits.
+/// Note: macOS Cocoa coordinates have +Y pointing UP, so placing the popover BELOW the menu bar subtracts Y.
+fn compute_cocoa_popover_frame(
+    icon_center_x: f64,
+    icon_bottom_y: Option<f64>,
+    win_w: f64,
+    win_h: f64,
+    screen_frame: CocoaRect,
+    screen_visible: CocoaRect,
+    menubar_h: f64,
+) -> CocoaRect {
+    let min_x = screen_visible.origin.x.max(screen_frame.origin.x) + 8.0;
+    let vis_right = (screen_visible.origin.x + screen_visible.size.width)
+        .min(screen_frame.origin.x + screen_frame.size.width);
+    let max_x = (vis_right - win_w - 8.0).max(min_x);
+    let left_x = (icon_center_x - win_w / 2.0).clamp(min_x, max_x);
+
+    // In Cocoa (+Y up), menu bar occupies [screen_top_y - menubar_h .. screen_top_y].
+    // Place popover top edge cleanly 4pt BELOW the menu bar bottom (and never above the icon's bottom).
+    let screen_top_y = screen_frame.origin.y + screen_frame.size.height;
+    let bar_bottom_y = screen_top_y - menubar_h;
+    let effective_ceiling = match icon_bottom_y {
+        Some(b) if b <= bar_bottom_y && b >= bar_bottom_y - 24.0 => b,
+        _ => bar_bottom_y,
+    };
+    let top_y = effective_ceiling - 4.0;
+
+    // Clamp window height so it never overflows the bottom of short external displays
+    let max_h = (screen_frame.size.height - menubar_h - 16.0).max(240.0);
+    let clamped_h = win_h.clamp(240.0, max_h);
+    CocoaRect {
+        origin: CocoaPoint {
+            x: left_x,
+            y: top_y - clamped_h,
+        },
+        size: CocoaSize {
+            width: win_w,
+            height: clamped_h,
+        },
+    }
+}
+
+unsafe fn msg_send_ns_rect(receiver: *mut libc::c_void, sel: *const libc::c_void) -> CocoaRect {
     type MsgRect = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> CocoaRect;
     #[cfg(target_arch = "aarch64")]
     let send_rect: MsgRect = std::mem::transmute(objc_msgSend as *const ());
@@ -567,18 +623,47 @@ unsafe fn measure_screen_menubar_height(
         }
         std::mem::transmute(objc_msgSend_stret as *const ())
     };
+    send_rect(receiver, sel)
+}
 
+unsafe fn msg_set_ns_rect(receiver: *mut libc::c_void, sel: *const libc::c_void, rect: CocoaRect, display: bool) {
+    type MsgSetFrame = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, CocoaRect, bool);
+    let send_frame: MsgSetFrame = std::mem::transmute(objc_msgSend as *const ());
+    send_frame(receiver, sel, rect, display);
+}
+
+/// Measures the exact live macOS Menu Bar height (in Cocoa points) for `target_screen` by matching
+/// its unique CoreGraphics display coordinates `(cg_x, cg_y)` against `visibleFrame` and WindowServer's
+/// live `kCGWindowLayer == 24` ("Menubar") window. Works for built-in notch, external 1x/2x/4K, and
+/// vertically stacked or L-shaped multi-monitor setups.
+unsafe fn measure_screen_menubar_height(
+    screen: *mut libc::c_void,
+    frame: CocoaRect,
+    all_screens: *mut libc::c_void,
+) -> (f64, CocoaRect) {
     let sel_visible = sel_registerName(b"visibleFrame\0".as_ptr().cast());
-    let vis: CocoaRect = send_rect(screen, sel_visible);
+    let vis = msg_send_ns_rect(screen, sel_visible);
     let frame_top = frame.origin.y + frame.size.height;
     let vis_top = vis.origin.y + vis.size.height;
     let vis_diff = frame_top - vis_top;
     if (20.0..=60.0).contains(&vis_diff) {
-        return vis_diff;
+        return (vis_diff, vis);
     }
 
-    // Scan WindowServer's live Menubar window (kCGWindowLayer == 24) matching this screen's bounds.
-    // kCGWindowListOptionOnScreenOnly = 1 << 0, kCGNullWindowID = 0
+    let primary_top_y = if !all_screens.is_null() && CFArrayGetCount(all_screens) > 0 {
+        let primary = CFArrayGetValueAtIndex(all_screens, 0) as *mut libc::c_void;
+        if !primary.is_null() {
+            let pf = msg_send_ns_rect(primary, sel_registerName(b"frame\0".as_ptr().cast()));
+            pf.origin.y + pf.size.height
+        } else {
+            frame_top
+        }
+    } else {
+        frame_top
+    };
+    let target_cg = cocoa_screen_to_cg_rect(frame, primary_top_y);
+
+    // Scan WindowServer's live Menubar window (kCGWindowLayer == 24) matching BOTH cg_x AND cg_y unambiguously.
     let list = CGWindowListCopyWindowInfo(1 << 0, 0);
     if !list.is_null() {
         let count = CFArrayGetCount(list);
@@ -590,25 +675,22 @@ unsafe fn measure_screen_menubar_height(
             let layer_ok = cf_dict_str(info, "kCGWindowLayer")
                 .map(|num| {
                     let mut layer: i64 = 0;
-                    // kCFNumberSInt64Type = 4
                     CFNumberGetValue(num, 4, (&mut layer as *mut i64).cast::<libc::c_void>()) && layer == 24
                 })
                 .unwrap_or(false);
             if !layer_ok {
                 continue;
             }
-            if let Some(bounds_num_dict) = cf_dict_str(info, "kCGWindowBounds") {
+            if let Some(bounds_dict) = cf_dict_str(info, "kCGWindowBounds") {
                 let mut rect = CocoaRect::default();
-                // CoreGraphics bounds are top-down; compare width/height & X offset against Cocoa screen frame.
-                // On multi-monitor setups, secondary screens can have flipped Y, so match by width & height >= 20
-                // and Cocoa horizontal containment (origin.x matches screen.frame.origin.x!).
-                if CGRectMakeWithDictionaryRepresentation(bounds_num_dict, &mut rect)
+                if CGRectMakeWithDictionaryRepresentation(bounds_dict, &mut rect)
                     && (rect.size.height >= 20.0 && rect.size.height <= 60.0)
-                    && (rect.size.width - frame.size.width).abs() < 4.0
-                    && (rect.origin.x - frame.origin.x).abs() < 4.0
+                    && (rect.size.width - target_cg.size.width).abs() < 4.0
+                    && (rect.origin.x - target_cg.origin.x).abs() < 4.0
+                    && (rect.origin.y - target_cg.origin.y).abs() < 4.0
                 {
                     release_cf(list);
-                    return rect.size.height;
+                    return (rect.size.height, vis);
                 }
             }
         }
@@ -619,60 +701,93 @@ unsafe fn measure_screen_menubar_height(
     if !all_screens.is_null() && CFArrayGetCount(all_screens) > 0 {
         let primary = CFArrayGetValueAtIndex(all_screens, 0) as *mut libc::c_void;
         if !primary.is_null() && primary != screen {
-            let p_frame: CocoaRect = send_rect(primary, sel_registerName(b"frame\0".as_ptr().cast()));
-            let p_vis: CocoaRect = send_rect(primary, sel_visible);
+            let p_frame = msg_send_ns_rect(primary, sel_registerName(b"frame\0".as_ptr().cast()));
+            let p_vis = msg_send_ns_rect(primary, sel_visible);
             let p_diff = (p_frame.origin.y + p_frame.size.height) - (p_vis.origin.y + p_vis.size.height);
             if (20.0..=60.0).contains(&p_diff) {
-                return p_diff;
+                return (p_diff, vis);
             }
         }
     }
-    30.0
+    (30.0, vis)
 }
 
-/// Pure AppKit Cocoa positioning for the menu-bar `popover` NSPanel.
-/// Reads `[NSEvent mouseLocation]` directly in macOS global Cocoa points (zero Retina 2x / negative-X
-/// / vertical-stacked multi-monitor coordinate drift!), clamps inside the clicked screen, snaps
-/// snugly below that display's exact Menu Bar height, and returns `(left_x, top_y)` in Cocoa points.
-pub fn anchor_popover_under_mouse(ns_window: *mut libc::c_void) -> (f64, f64) {
+/// Pure AppKit Cocoa positioning for the menu-bar `popover` NSPanel across ANY single- or multi-monitor
+/// setup (mixed 1x/2x/3x DPI, negative-X, vertically stacked, L-shaped, Full-Screen Spaces).
+/// Prefers `[NSApp currentEvent].window.frame` (the exact `NSStatusBarWindow` of Clime's menu bar icon)
+/// and falls back to `[NSEvent mouseLocation]`, clamping safely to the clicked display's bounds & Dock.
+pub fn anchor_popover_for_click(ns_window: *mut libc::c_void) -> Option<CocoaAnchorSnapshot> {
     if ns_window.is_null() {
-        return (100.0, 30.0);
+        return None;
     }
     unsafe {
         type MsgPoint = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> CocoaPoint;
-        type MsgRect = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> CocoaRect;
         type MsgUsize = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> usize;
-        type MsgSetTopLeft = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, CocoaPoint);
+        type MsgRetPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> *mut libc::c_void;
 
         let send_point: MsgPoint = std::mem::transmute(objc_msgSend as *const ());
-        #[cfg(target_arch = "aarch64")]
-        let send_rect: MsgRect = std::mem::transmute(objc_msgSend as *const ());
-        #[cfg(target_arch = "x86_64")]
-        let send_rect: MsgRect = {
-            #[link(name = "objc", kind = "dylib")]
-            #[allow(clashing_extern_declarations)]
-            extern "C" {
-                fn objc_msgSend_stret();
-            }
-            std::mem::transmute(objc_msgSend_stret as *const ())
-        };
         let send_usize: MsgUsize = std::mem::transmute(objc_msgSend as *const ());
-        let send_top_left: MsgSetTopLeft = std::mem::transmute(objc_msgSend as *const ());
+        let ret_ptr: MsgRetPtr = std::mem::transmute(objc_msgSend as *const ());
 
+        let ns_app_cls = objc_getClass(b"NSApplication\0".as_ptr().cast());
         let ns_event_cls = objc_getClass(b"NSEvent\0".as_ptr().cast());
         let ns_screen_cls = objc_getClass(b"NSScreen\0".as_ptr().cast());
+
+        let sel_shared = sel_registerName(b"sharedApplication\0".as_ptr().cast());
+        let sel_cur_ev = sel_registerName(b"currentEvent\0".as_ptr().cast());
+        let sel_ev_win = sel_registerName(b"window\0".as_ptr().cast());
+        let sel_loc_in_win = sel_registerName(b"locationInWindow\0".as_ptr().cast());
         let sel_mouse = sel_registerName(b"mouseLocation\0".as_ptr().cast());
         let sel_screens = sel_registerName(b"screens\0".as_ptr().cast());
         let sel_frame = sel_registerName(b"frame\0".as_ptr().cast());
-        let sel_set_top_left = sel_registerName(b"setFrameTopLeftPoint:\0".as_ptr().cast());
+        let sel_set_frame = sel_registerName(b"setFrame:display:\0".as_ptr().cast());
 
-        let mouse = if !ns_event_cls.is_null() {
+        // 1. Try exact NSStatusBarWindow frame from `[NSApp currentEvent]` (immune to mouse drift & keyboard nav!)
+        let mut icon_center_x: Option<f64> = None;
+        let mut icon_bottom_y: Option<f64> = None;
+        let mut ref_point = if !ns_event_cls.is_null() {
             send_point(ns_event_cls, sel_mouse)
         } else {
             CocoaPoint { x: 200.0, y: 200.0 }
         };
-        let win_frame: CocoaRect = send_rect(ns_window, sel_frame);
+
+        if !ns_app_cls.is_null() {
+            let app = ret_ptr(ns_app_cls, sel_shared);
+            if !app.is_null() {
+                let ev = ret_ptr(app, sel_cur_ev);
+                if !ev.is_null() {
+                    let ev_win = ret_ptr(ev, sel_ev_win);
+                    if !ev_win.is_null() {
+                        let wf = msg_send_ns_rect(ev_win, sel_frame);
+                        // Confirm this is a compact status-bar window (~18..160pt wide, <= 60pt high)
+                        if wf.size.width >= 18.0
+                            && wf.size.width <= 200.0
+                            && wf.size.height >= 14.0
+                            && wf.size.height <= 60.0
+                        {
+                            icon_center_x = Some(wf.origin.x + wf.size.width / 2.0);
+                            icon_bottom_y = Some(wf.origin.y);
+                            ref_point = CocoaPoint {
+                                x: wf.origin.x + wf.size.width / 2.0,
+                                y: wf.origin.y + wf.size.height / 2.0,
+                            };
+                        } else {
+                            let local = send_point(ev, sel_loc_in_win);
+                            if local.x > 0.0 || local.y > 0.0 {
+                                ref_point = CocoaPoint {
+                                    x: wf.origin.x + local.x,
+                                    y: wf.origin.y + local.y,
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let win_frame = msg_send_ns_rect(ns_window, sel_frame);
         let win_w = if win_frame.size.width > 50.0 { win_frame.size.width } else { 360.0 };
+        let win_h = if win_frame.size.height > 100.0 { win_frame.size.height } else { 284.0 };
 
         let screens = if !ns_screen_cls.is_null() {
             send_usize(ns_screen_cls, sel_screens) as *mut libc::c_void
@@ -680,7 +795,7 @@ pub fn anchor_popover_under_mouse(ns_window: *mut libc::c_void) -> (f64, f64) {
             std::ptr::null_mut()
         };
 
-        // Pick the NSScreen whose Cocoa frame contains the clicked mouseLocation (fallback to primary screen)
+        // 2. Match the exact NSScreen containing `ref_point` (handles left/right/above/below/mixed-DPI displays)
         let mut target_screen: *mut libc::c_void = std::ptr::null_mut();
         let screen_count;
         if !screens.is_null() {
@@ -690,11 +805,11 @@ pub fn anchor_popover_under_mouse(ns_window: *mut libc::c_void) -> (f64, f64) {
                 if sc.is_null() {
                     continue;
                 }
-                let f: CocoaRect = send_rect(sc, sel_frame);
-                if mouse.x >= f.origin.x
-                    && mouse.x <= f.origin.x + f.size.width
-                    && mouse.y >= f.origin.y
-                    && mouse.y <= f.origin.y + f.size.height
+                let f = msg_send_ns_rect(sc, sel_frame);
+                if ref_point.x >= f.origin.x
+                    && ref_point.x <= f.origin.x + f.size.width
+                    && ref_point.y >= f.origin.y
+                    && ref_point.y <= f.origin.y + f.size.height
                 {
                     target_screen = sc;
                     break;
@@ -705,21 +820,132 @@ pub fn anchor_popover_under_mouse(ns_window: *mut libc::c_void) -> (f64, f64) {
             }
         }
 
-        let (left_x, top_y) = if !target_screen.is_null() {
-            let sf: CocoaRect = send_rect(target_screen, sel_frame);
-            let mb_h = measure_screen_menubar_height(target_screen, sf, screens);
-            let min_x = sf.origin.x + 8.0;
-            let max_x = (sf.origin.x + sf.size.width - win_w - 8.0).max(min_x);
-            let left = (mouse.x - win_w / 2.0).clamp(min_x, max_x);
-            let top = sf.origin.y + sf.size.height - mb_h + 4.0;
-            (left, top)
+        let (final_rect, anchor_cx, anchor_cy) = if !target_screen.is_null() {
+            let sf = msg_send_ns_rect(target_screen, sel_frame);
+            let (mb_h, sv) = measure_screen_menubar_height(target_screen, sf, screens);
+            let cx = icon_center_x.unwrap_or(ref_point.x);
+            let rect = compute_cocoa_popover_frame(cx, icon_bottom_y, win_w, win_h, sf, sv, mb_h);
+            (rect, cx, sf.origin.y + sf.size.height - mb_h)
         } else {
-            ((mouse.x - win_w / 2.0).max(8.0), mouse.y + 4.0)
+            let cx = icon_center_x.unwrap_or(ref_point.x);
+            let rect = CocoaRect {
+                origin: CocoaPoint {
+                    x: (cx - win_w / 2.0).max(8.0),
+                    y: ref_point.y - win_h - 4.0,
+                },
+                size: CocoaSize { width: win_w, height: win_h },
+            };
+            (rect, cx, ref_point.y)
         };
 
-        let _ = sel_set_top_left;
-        send_top_left(ns_window, sel_set_top_left, CocoaPoint { x: left_x, y: top_y });
-        (left_x, top_y)
+        // Apply full NSRect via `setFrame:display:YES` so cross-monitor mixed-DPI backingScaleFactor updates cleanly
+        msg_set_ns_rect(ns_window, sel_set_frame, final_rect, true);
+
+        Some(CocoaAnchorSnapshot {
+            left_x: final_rect.origin.x,
+            top_y: final_rect.origin.y + final_rect.size.height,
+            anchor_center_x: anchor_cx,
+            anchor_center_y: anchor_cy,
+        })
+    }
+}
+
+/// Re-positions the Detail Mode (`main`) window onto the active display when summoned from the
+/// menu-bar popover on a different monitor (keeps existing size, clamped cleanly into that display).
+pub fn center_window_on_screen_if_offscreen(ns_window: *mut libc::c_void, preferred_anchor_x: f64, preferred_anchor_y: f64) {
+    if ns_window.is_null() {
+        return;
+    }
+    unsafe {
+        type MsgPoint = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> CocoaPoint;
+        type MsgUsize = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> usize;
+
+        let send_point: MsgPoint = std::mem::transmute(objc_msgSend as *const ());
+        let send_usize: MsgUsize = std::mem::transmute(objc_msgSend as *const ());
+
+        let ns_event_cls = objc_getClass(b"NSEvent\0".as_ptr().cast());
+        let ns_screen_cls = objc_getClass(b"NSScreen\0".as_ptr().cast());
+        let sel_mouse = sel_registerName(b"mouseLocation\0".as_ptr().cast());
+        let sel_screens = sel_registerName(b"screens\0".as_ptr().cast());
+        let sel_frame = sel_registerName(b"frame\0".as_ptr().cast());
+        let sel_set_frame = sel_registerName(b"setFrame:display:\0".as_ptr().cast());
+
+        let cur_frame = msg_send_ns_rect(ns_window, sel_frame);
+        let cur_cx = cur_frame.origin.x + cur_frame.size.width / 2.0;
+        let cur_cy = cur_frame.origin.y + cur_frame.size.height / 2.0;
+
+        let target_pt = if !ns_event_cls.is_null() {
+            let m = send_point(ns_event_cls, sel_mouse);
+            if m.x != 0.0 || m.y != 0.0 { m } else { CocoaPoint { x: preferred_anchor_x, y: preferred_anchor_y } }
+        } else {
+            CocoaPoint { x: preferred_anchor_x, y: preferred_anchor_y }
+        };
+
+        let screens = if !ns_screen_cls.is_null() {
+            send_usize(ns_screen_cls, sel_screens) as *mut libc::c_void
+        } else {
+            std::ptr::null_mut()
+        };
+        if screens.is_null() {
+            return;
+        }
+        let count = CFArrayGetCount(screens).max(0) as usize;
+
+        // Find screen containing current window center and screen containing active click/cursor
+        let mut cur_screen: *mut libc::c_void = std::ptr::null_mut();
+        let mut target_screen: *mut libc::c_void = std::ptr::null_mut();
+        for i in 0..count {
+            let sc = CFArrayGetValueAtIndex(screens, i as isize) as *mut libc::c_void;
+            if sc.is_null() {
+                continue;
+            }
+            let f = msg_send_ns_rect(sc, sel_frame);
+            let in_cur = cur_cx >= f.origin.x && cur_cx <= f.origin.x + f.size.width
+                && cur_cy >= f.origin.y && cur_cy <= f.origin.y + f.size.height;
+            let in_target = target_pt.x >= f.origin.x && target_pt.x <= f.origin.x + f.size.width
+                && target_pt.y >= f.origin.y && target_pt.y <= f.origin.y + f.size.height;
+            if in_cur { cur_screen = sc; }
+            if in_target { target_screen = sc; }
+        }
+
+        // If the detail window is on a completely missing screen (after unplugging external display)
+        // or on a DIFFERENT screen than the one the user just clicked the menu bar on, move it over!
+        if cur_screen.is_null() || (cur_screen != target_screen && !target_screen.is_null()) {
+            let dst = if !target_screen.is_null() { target_screen } else {
+                CFArrayGetValueAtIndex(screens, 0) as *mut libc::c_void
+            };
+            if !dst.is_null() {
+                let sv = msg_send_ns_rect(dst, sel_registerName(b"visibleFrame\0".as_ptr().cast()));
+                let w = cur_frame.size.width.clamp(720.0, (sv.size.width - 24.0).max(720.0));
+                let h = cur_frame.size.height.clamp(520.0, (sv.size.height - 24.0).max(520.0));
+                let x = sv.origin.x + (sv.size.width - w) / 2.0;
+                let y = sv.origin.y + (sv.size.height - h) / 2.0;
+                msg_set_ns_rect(
+                    ns_window,
+                    sel_set_frame,
+                    CocoaRect {
+                        origin: CocoaPoint { x, y },
+                        size: CocoaSize { width: w, height: h },
+                    },
+                    true,
+                );
+            }
+        }
+        let _ = cur_frame;
+    }
+}
+
+/// Returns current `[NSEvent mouseLocation]` in pure Cocoa global points.
+pub fn current_mouse_cocoa() -> (f64, f64) {
+    unsafe {
+        type MsgPoint = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> CocoaPoint;
+        let send_point: MsgPoint = std::mem::transmute(objc_msgSend as *const ());
+        let ns_event_cls = objc_getClass(b"NSEvent\0".as_ptr().cast());
+        if !ns_event_cls.is_null() {
+            let p = send_point(ns_event_cls, sel_registerName(b"mouseLocation\0".as_ptr().cast()));
+            return (p.x, p.y);
+        }
+        (0.0, 0.0)
     }
 }
 
@@ -732,6 +958,57 @@ pub fn set_popover_top_left(ns_window: *mut libc::c_void, left_x: f64, top_y: f6
         let send_top_left: MsgSetTopLeft = std::mem::transmute(objc_msgSend as *const ());
         let sel_set_top_left = sel_registerName(b"setFrameTopLeftPoint:\0".as_ptr().cast());
         send_top_left(ns_window, sel_set_top_left, CocoaPoint { x: left_x, y: top_y });
+    }
+}
+
+#[cfg(test)]
+mod multi_monitor_tests {
+    use super::*;
+
+    #[test]
+    fn anchors_accurately_across_stacked_4k_negative_x_and_side_displays() {
+        // Real-world setup: Built-in 1512x982 (notch 33pt) + stacked DELL 4K (-246, 982, 1920x1080, 30pt)
+        let builtin_frame = CocoaRect {
+            origin: CocoaPoint { x: 0.0, y: 0.0 },
+            size: CocoaSize { width: 1512.0, height: 982.0 },
+        };
+        let builtin_vis = CocoaRect {
+            origin: CocoaPoint { x: 0.0, y: 48.0 },
+            size: CocoaSize { width: 1512.0, height: 901.0 },
+        };
+        let dell_frame = CocoaRect {
+            origin: CocoaPoint { x: -246.0, y: 982.0 },
+            size: CocoaSize { width: 1920.0, height: 1080.0 },
+        };
+
+        // Verify unique CG rect matching even for stacked displays
+        let dell_cg = cocoa_screen_to_cg_rect(dell_frame, 982.0);
+        assert_eq!(dell_cg.origin.x, -246.0);
+        assert_eq!(dell_cg.origin.y, -1080.0);
+
+        // Click icon at X=908 on DELL 4K (menu bar height 30pt -> bar bottom in Cocoa = 2062 - 30 = 2032)
+        // Popover top edge should sit 4pt BELOW bar bottom -> 2028.0
+        let r = compute_cocoa_popover_frame(908.0, Some(2032.0), 360.0, 296.0, dell_frame, dell_frame, 30.0);
+        assert!((r.origin.x - 728.0).abs() < 1.0, "should center directly under X=908 on DELL");
+        assert!((r.origin.y + r.size.height - 2028.0).abs() < 1.0, "should sit snugly 4pt below DELL 30pt menu bar");
+
+        // Click near far right edge on Built-in (X=1495, notch 33pt -> bar bottom = 949 -> top = 945)
+        let r2 = compute_cocoa_popover_frame(1495.0, Some(949.0), 360.0, 296.0, builtin_frame, builtin_vis, 33.0);
+        assert!((r2.origin.x - (1512.0 - 360.0 - 8.0)).abs() < 1.0);
+        assert!((r2.origin.y + r2.size.height - 945.0).abs() < 1.0);
+
+        // External 1x monitor on LEFT with Left-Dock (64pt Dock inset)
+        let left_frame = CocoaRect {
+            origin: CocoaPoint { x: -1920.0, y: 0.0 },
+            size: CocoaSize { width: 1920.0, height: 1080.0 },
+        };
+        let left_vis = CocoaRect {
+            origin: CocoaPoint { x: -1856.0, y: 0.0 },
+            size: CocoaSize { width: 1856.0, height: 1056.0 },
+        };
+        let r3 = compute_cocoa_popover_frame(-1900.0, None, 360.0, 296.0, left_frame, left_vis, 24.0);
+        assert_eq!(r3.origin.x, -1848.0, "should respect left Dock inset + 8pt margin");
+        assert!((r3.origin.y + r3.size.height - 1052.0).abs() < 1.0, "should sit 4pt below 24pt menu bar");
     }
 }
 

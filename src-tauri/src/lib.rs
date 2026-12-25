@@ -10,8 +10,9 @@ use crate::models::{
     MacroTelemetry, ResourceSnapshot, SaveSettingsInput, SnapshotDiff, SnapshotStats,
 };
 use crate::platform::{
-    activate_macos_app, anchor_macos_popover_under_mouse, apply_macos_popover_top_left,
-    configure_macos_popover, invalidate_macos_popover_shadow,
+    activate_macos_app, anchor_macos_popover_for_click, apply_macos_popover_top_left,
+    configure_macos_popover, current_macos_mouse_cocoa, invalidate_macos_popover_shadow,
+    move_macos_window_to_active_screen,
 };
 use crate::state::HubState;
 use serde::Serialize;
@@ -27,8 +28,9 @@ struct AppHub(Arc<HubState>);
 
 #[derive(Clone, Copy)]
 struct TrayAnchor {
-    // On macOS: exact Cocoa `frameTopLeftPoint` `(left_x, top_y)` saved from `[NSEvent mouseLocation]`
+    // On macOS: exact Cocoa `frameTopLeftPoint` `(left_x, top_y)` + clicked show/hide anchor point
     cocoa_top_left: (f64, f64),
+    anchor_point: (f64, f64),
     // On Windows/Linux: tray icon rect and click physical pos
     #[allow(dead_code)]
     rect: tauri::Rect,
@@ -37,7 +39,11 @@ struct TrayAnchor {
 }
 
 struct SavedTrayAnchor(Mutex<Option<TrayAnchor>>);
-struct LastPopoverHide(Mutex<Option<Instant>>);
+struct LastPopoverHide {
+    at: Option<Instant>,
+    anchor: Option<(f64, f64)>,
+}
+struct LastPopoverHideState(Mutex<LastPopoverHide>);
 struct LastPopoverOpen(Mutex<Option<Instant>>);
 
 #[derive(Clone, Serialize)]
@@ -168,8 +174,19 @@ fn hide_popover_and_focus_main(app: &tauri::AppHandle, tab: Option<String>, app_
             },
         );
         let _ = win.unminimize();
+        let was_visible = win.is_visible().unwrap_or(false);
         let _ = win.show();
         let _ = win.set_focus();
+        // On multi-monitor macOS setups: if Detail Mode was hidden on another display, move it
+        // onto the monitor where the user just clicked Clime's menu bar icon.
+        #[cfg(target_os = "macos")]
+        if !was_visible {
+            let (ax, ay) = app
+                .try_state::<SavedTrayAnchor>()
+                .and_then(|st| st.0.lock().unwrap().map(|a| a.anchor_point))
+                .unwrap_or((200.0, 200.0));
+            move_macos_window_to_active_screen(&win, ax, ay);
+        }
         activate_macos_app();
     }
 }
@@ -475,7 +492,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(SavedTrayAnchor(Mutex::new(None)))
-        .manage(LastPopoverHide(Mutex::new(None)))
+        .manage(LastPopoverHideState(Mutex::new(LastPopoverHide {
+            at: None,
+            anchor: None,
+        })))
         .manage(LastPopoverOpen(Mutex::new(None)))
         .setup(|app| {
             let data_dir = app
@@ -572,14 +592,42 @@ pub fn run() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        let recently_auto_hidden = app
-                            .try_state::<LastPopoverHide>()
-                            .and_then(|st| *st.0.lock().unwrap())
-                            .map(|t| t.elapsed() < Duration::from_millis(250))
+                        let recently_auto_hidden_same_screen = app
+                            .try_state::<LastPopoverHideState>()
+                            .and_then(|st| {
+                                let guard = st.0.lock().unwrap();
+                                let is_recent = guard
+                                    .at
+                                    .map(|t| t.elapsed() < Duration::from_millis(250))
+                                    .unwrap_or(false);
+                                if !is_recent {
+                                    return Some(false);
+                                }
+                                // If user just clicked Clime's icon on a DIFFERENT monitor, do NOT swallow the click!
+                                #[cfg(target_os = "macos")]
+                                match guard.anchor {
+                                    Some((prev_x, prev_y)) => {
+                                        let (mx, my) = current_macos_mouse_cocoa();
+                                        let dx = prev_x - mx;
+                                        let dy = prev_y - my;
+                                        Some((dx * dx + dy * dy).sqrt() < 160.0)
+                                    }
+                                    None => Some(true),
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                match guard.anchor {
+                                    Some((prev_x, prev_y)) => {
+                                        let dx = prev_x - position.x;
+                                        let dy = prev_y - position.y;
+                                        Some((dx * dx + dy * dy).sqrt() < 160.0)
+                                    }
+                                    None => Some(true),
+                                }
+                            })
                             .unwrap_or(false);
 
                         if let Some(win) = app.get_webview_window("popover") {
-                            if win.is_visible().unwrap_or(false) || recently_auto_hidden {
+                            if win.is_visible().unwrap_or(false) || recently_auto_hidden_same_screen {
                                 let _ = win.hide();
                                 if let Some(hub_state) = app.try_state::<AppHub>() {
                                     hub_state.0.log_event(
@@ -611,10 +659,18 @@ pub fn run() {
                                         *st.0.lock().unwrap() = Some(Instant::now());
                                     }
                                     configure_macos_popover(&win);
-                                    let cocoa_pt = anchor_macos_popover_under_mouse(&win);
+                                    let (left_x, top_y, anchor_cx, anchor_cy) =
+                                        anchor_macos_popover_for_click(&win);
+                                    // Clear any stale auto-hide from another monitor
+                                    if let Some(st) = app.try_state::<LastPopoverHideState>() {
+                                        let mut g = st.0.lock().unwrap();
+                                        g.at = None;
+                                        g.anchor = None;
+                                    }
                                     if let Some(anchor_state) = app.try_state::<SavedTrayAnchor>() {
                                         *anchor_state.0.lock().unwrap() = Some(TrayAnchor {
-                                            cocoa_top_left: cocoa_pt,
+                                            cocoa_top_left: (left_x, top_y),
+                                            anchor_point: (anchor_cx, anchor_cy),
                                             rect,
                                             click_pos: position,
                                         });
@@ -622,11 +678,8 @@ pub fn run() {
                                     let _ = win.show();
                                     if let Ok(ptr) = win.ns_window() {
                                         crate::platform::macos::present_popover_window(ptr);
-                                        // Pin right after orderFrontRegardless so macOS never drifts it
                                         crate::platform::macos::set_popover_top_left(
-                                            ptr,
-                                            cocoa_pt.0,
-                                            cocoa_pt.1,
+                                            ptr, left_x, top_y,
                                         );
                                     }
                                 }
@@ -635,6 +688,7 @@ pub fn run() {
                                     if let Some(anchor_state) = app.try_state::<SavedTrayAnchor>() {
                                         *anchor_state.0.lock().unwrap() = Some(TrayAnchor {
                                             cocoa_top_left: (0.0, 0.0),
+                                            anchor_point: (position.x, position.y),
                                             rect,
                                             click_pos: position,
                                         });
@@ -673,8 +727,13 @@ pub fn run() {
                         if too_soon {
                             return;
                         }
-                        if let Some(st) = app_handle.try_state::<LastPopoverHide>() {
-                            *st.0.lock().unwrap() = Some(Instant::now());
+                        if let Some(st) = app_handle.try_state::<LastPopoverHideState>() {
+                            let anchor = app_handle
+                                .try_state::<SavedTrayAnchor>()
+                                .and_then(|a| a.0.lock().unwrap().map(|s| s.anchor_point));
+                            let mut g = st.0.lock().unwrap();
+                            g.at = Some(Instant::now());
+                            g.anchor = anchor;
                         }
                         let _ = pop_clone.hide();
                     }
