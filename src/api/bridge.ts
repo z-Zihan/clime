@@ -349,6 +349,12 @@ export const api = {
     return false;
   },
 
+  async hidePopover(): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke("hide_popover");
+    }
+  },
+
   async getLiveTelemetry(): Promise<MacroTelemetry> {
     if (isTauriRuntime()) return tauriInvoke("get_live_telemetry");
     return { ...mockLive };

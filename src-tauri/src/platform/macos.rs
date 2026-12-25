@@ -207,3 +207,98 @@ pub fn refresh_sys(sys: &mut System, disks: &mut Disks, components: &mut Compone
     disks.refresh(true);
     components.refresh(true);
 }
+
+// =========================================================================
+// Native AppKit NSWindow Configuration for Multi-Space & Full-Screen Support
+// =========================================================================
+
+#[link(name = "objc", kind = "dylib")]
+extern "C" {
+    fn sel_registerName(name: *const libc::c_char) -> *const libc::c_void;
+}
+
+#[allow(clashing_extern_declarations)]
+extern "C" {
+    fn objc_msgSend();
+}
+
+/// Configure the menu-bar `popover` NSWindow so it opens reliably on EVERY macOS Desktop/Space
+/// AND floats cleanly above Full-Screen application Spaces at native popover window level.
+pub fn configure_popover_window(ns_window: *mut libc::c_void) {
+    if ns_window.is_null() {
+        return;
+    }
+    // Verified against AppKit/NSWindow.h & CoreGraphics/CGWindowLevel.h:
+    // CanJoinAllSpaces (1<<0) | Stationary (1<<4) | IgnoresCycle (1<<6) | FullScreenAuxiliary (1<<8) = 337
+    const COLLECTION_BEHAVIOR: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
+    // NSPopUpMenuWindowLevel = 101 (renders above full-screen & floating windows like Control Center / CC Switch)
+    const POPUP_MENU_LEVEL: isize = 101;
+
+    unsafe {
+        type MsgUsize = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, usize);
+        type MsgIsize = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, isize);
+        type MsgBool = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, bool);
+        type MsgPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, *mut libc::c_void);
+
+        let sel_behavior = sel_registerName(b"setCollectionBehavior:\0".as_ptr().cast());
+        let sel_level = sel_registerName(b"setLevel:\0".as_ptr().cast());
+        let sel_hides = sel_registerName(b"setHidesOnDeactivate:\0".as_ptr().cast());
+        let sel_can_hide = sel_registerName(b"setCanHide:\0".as_ptr().cast());
+        let sel_shadow = sel_registerName(b"setHasShadow:\0".as_ptr().cast());
+        let sel_bg = sel_registerName(b"setBackgroundColor:\0".as_ptr().cast());
+        let sel_opaque = sel_registerName(b"setOpaque:\0".as_ptr().cast());
+
+        let send_usize: MsgUsize = std::mem::transmute(objc_msgSend as *const ());
+        let send_isize: MsgIsize = std::mem::transmute(objc_msgSend as *const ());
+        let send_bool: MsgBool = std::mem::transmute(objc_msgSend as *const ());
+        let send_ptr: MsgPtr = std::mem::transmute(objc_msgSend as *const ());
+
+        send_usize(ns_window, sel_behavior, COLLECTION_BEHAVIOR);
+        send_isize(ns_window, sel_level, POPUP_MENU_LEVEL);
+        send_bool(ns_window, sel_hides, false);
+        send_bool(ns_window, sel_can_hide, false);
+        send_bool(ns_window, sel_opaque, false);
+        send_ptr(ns_window, sel_bg, std::ptr::null_mut());
+        send_bool(ns_window, sel_shadow, false);
+        send_bool(ns_window, sel_shadow, true);
+    }
+}
+
+/// Present the popover NSWindow reliably on the active Space (including Full-Screen app Spaces)
+/// without triggering macOS Space switching or failed cross-app activation.
+pub fn present_popover_window(ns_window: *mut libc::c_void) {
+    if ns_window.is_null() {
+        return;
+    }
+    configure_popover_window(ns_window);
+    unsafe {
+        type MsgPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, *mut libc::c_void);
+        type MsgVoid = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void);
+
+        let sel_make_key = sel_registerName(b"makeKeyAndOrderFront:\0".as_ptr().cast());
+        let sel_order_front = sel_registerName(b"orderFrontRegardless\0".as_ptr().cast());
+
+        let send_ptr: MsgPtr = std::mem::transmute(objc_msgSend as *const ());
+        let send_void: MsgVoid = std::mem::transmute(objc_msgSend as *const ());
+
+        send_ptr(ns_window, sel_make_key, std::ptr::null_mut());
+        send_void(ns_window, sel_order_front);
+    }
+}
+
+/// Configure the main Detail Cockpit NSWindow so opening it from any Space brings it onto
+/// the currently active desktop instead of bouncing the user back to Desktop 1.
+pub fn configure_main_window(ns_window: *mut libc::c_void) {
+    if ns_window.is_null() {
+        return;
+    }
+    // MoveToActiveSpace (1<<1) | FullScreenAuxiliary (1<<8) = 258
+    const COLLECTION_BEHAVIOR: usize = (1 << 1) | (1 << 8);
+
+    unsafe {
+        type MsgUsize = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, usize);
+        let sel_behavior = sel_registerName(b"setCollectionBehavior:\0".as_ptr().cast());
+        let send_usize: MsgUsize = std::mem::transmute(objc_msgSend as *const ());
+        send_usize(ns_window, sel_behavior, COLLECTION_BEHAVIOR);
+    }
+}

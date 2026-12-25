@@ -226,7 +226,7 @@ const SentinelAppInner: React.FC<{
   if (mode === "minimal") {
     return (
       <div className="popover-preview-shell">
-        <div style={{ maxWidth: 428, margin: "0 auto 12px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ maxWidth: 360, margin: "0 auto 12px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div className="brand-inline">
             <SentinelLogo size={22} />
             <span>{t.appName}</span>

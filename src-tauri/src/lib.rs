@@ -9,10 +9,11 @@ use crate::models::{
     ActionOutcome, AiDiagnosisResponse, AppSettings, MacroTelemetry, ResourceSnapshot,
     SaveSettingsInput, SnapshotDiff, SnapshotStats,
 };
+use crate::platform::{configure_macos_main, configure_macos_popover};
 use crate::state::HubState;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -28,6 +29,8 @@ struct TrayAnchor {
 }
 
 struct SavedTrayAnchor(Mutex<Option<TrayAnchor>>);
+struct LastPopoverHide(Mutex<Option<Instant>>);
+struct LastPopoverOpen(Mutex<Option<Instant>>);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,15 +88,15 @@ fn position_popover_under_tray(
     let win_logical: tauri::LogicalSize<f64> = win
         .outer_size()
         .map(|s| s.to_logical(scale))
-        .unwrap_or(tauri::LogicalSize::new(428.0, 446.0));
+        .unwrap_or(tauri::LogicalSize::new(360.0, 318.0));
 
     #[cfg(target_os = "macos")]
-    let menubar_height = 28.0_f64;
+    let menubar_height = 24.0_f64;
     #[cfg(not(target_os = "macos"))]
     let menubar_height = 40.0_f64;
 
     let mut target_x = icon_center_x - win_logical.width / 2.0;
-    let mut target_y = icon_bottom_y + 4.0;
+    let mut target_y = icon_bottom_y + 2.0;
     let mut clamped = false;
 
     if let Ok(monitors) = win.available_monitors() {
@@ -129,6 +132,7 @@ fn hide_popover_and_focus_main(app: &tauri::AppHandle, tab: Option<String>, app_
         let _ = pop.hide();
     }
     if let Some(win) = app.get_webview_window("main") {
+        configure_macos_main(&win);
         let target_tab = tab.unwrap_or_else(|| "macro".into());
         let _ = win.emit(
             "navigate-target",
@@ -240,11 +244,19 @@ fn open_detail_window(
 }
 
 #[tauri::command]
+fn hide_popover(app: tauri::AppHandle) {
+    if let Some(pop) = app.get_webview_window("popover") {
+        let _ = pop.hide();
+    }
+}
+
+#[tauri::command]
 fn collapse_to_menubar(app: tauri::AppHandle, anchor: State<'_, SavedTrayAnchor>) {
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.hide();
     }
     if let Some(pop) = app.get_webview_window("popover") {
+        configure_macos_popover(&pop);
         if let Some(saved) = *anchor.0.lock().unwrap() {
             position_popover_under_tray(&pop, saved.rect, saved.click_pos);
         }
@@ -258,6 +270,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(SavedTrayAnchor(Mutex::new(None)))
+        .manage(LastPopoverHide(Mutex::new(None)))
+        .manage(LastPopoverOpen(Mutex::new(None)))
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -265,6 +279,11 @@ pub fn run() {
                 .unwrap_or_else(|_| std::env::temp_dir().join("clime"));
             let hub = Arc::new(HubState::new(data_dir).expect("Failed to initialize HubState"));
             app.manage(AppHub(hub.clone()));
+
+            // On macOS, use Accessory policy so the menu-bell popover stays accessible on EVERY
+            // Desktop / Mission Control Space / Full-Screen app without bouncing Spaces.
+            #[cfg(target_os = "macos")]
+            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             // Background low-overhead adaptive sampler thread (window closed = 5s, open = 2s)
             let handle = app.handle().clone();
@@ -300,7 +319,8 @@ pub fn run() {
             let tray_builder = TrayIconBuilder::with_id("clime-tray");
             #[cfg(target_os = "macos")]
             let tray_builder = {
-                let tmpl = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
+                // Load 44x44 @2x Retina transparent monochrome Thermal Dial template icon
+                let tmpl = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon@2x.png"))
                     .or_else(|_| {
                         app.default_window_icon()
                             .cloned()
@@ -352,13 +372,38 @@ pub fn run() {
                                 click_pos: position,
                             });
                         }
+                        let recently_auto_hidden = app
+                            .try_state::<LastPopoverHide>()
+                            .and_then(|st| {
+                                *st.0.lock().unwrap()
+                            })
+                            .map(|t| t.elapsed() < Duration::from_millis(250))
+                            .unwrap_or(false);
+
                         if let Some(win) = app.get_webview_window("popover") {
-                            if win.is_visible().unwrap_or(false) {
+                            if win.is_visible().unwrap_or(false) || recently_auto_hidden {
                                 let _ = win.hide();
                             } else {
                                 position_popover_under_tray(&win, rect, position);
-                                let _ = win.show();
-                                let _ = win.set_focus();
+                                if let Some(hub_state) = app.try_state::<AppHub>() {
+                                    let _ = app.emit("telemetry-updated", hub_state.0.get_latest());
+                                }
+                                #[cfg(target_os = "macos")]
+                                {
+                                    if let Some(st) = app.try_state::<LastPopoverOpen>() {
+                                        *st.0.lock().unwrap() = Some(Instant::now());
+                                    }
+                                    if let Ok(ptr) = win.ns_window() {
+                                        crate::platform::macos::present_popover_window(ptr);
+                                    } else {
+                                        let _ = win.show();
+                                    }
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
                             }
                         }
                         let _ = id;
@@ -366,18 +411,32 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Auto-dismiss popover cleanly when clicking outside
+            // Configure native Spaces & Full-Screen behavior for both windows
             if let Some(pop) = app.get_webview_window("popover") {
+                configure_macos_popover(&pop);
                 let pop_clone = pop.clone();
+                let app_handle = app.handle().clone();
                 pop.on_window_event(move |ev| {
                     if let WindowEvent::Focused(false) = ev {
+                        // Guard against transient focus-settling within 350ms of opening over Full-Screen Spaces
+                        let too_soon = app_handle
+                            .try_state::<LastPopoverOpen>()
+                            .and_then(|st| *st.0.lock().unwrap())
+                            .map(|t| t.elapsed() < Duration::from_millis(350))
+                            .unwrap_or(false);
+                        if too_soon {
+                            return;
+                        }
+                        if let Some(st) = app_handle.try_state::<LastPopoverHide>() {
+                            *st.0.lock().unwrap() = Some(Instant::now());
+                        }
                         let _ = pop_clone.hide();
                     }
                 });
             }
 
-            // Hide main window cleanly into menu bar when closed (macOS tray app convention)
             if let Some(main_win) = app.get_webview_window("main") {
+                configure_macos_main(&main_win);
                 let main_clone = main_win.clone();
                 main_win.on_window_event(move |ev| {
                     if let WindowEvent::CloseRequested { api, .. } = ev {
@@ -404,6 +463,7 @@ pub fn run() {
             resume_app_family,
             terminate_process_pid,
             open_detail_window,
+            hide_popover,
             collapse_to_menubar,
         ])
         .run(tauri::generate_context!())

@@ -21,8 +21,8 @@ export const enUS = {
   minimal: {
     scoreLabel: "Pressure",
     headroom: "Headroom",
-    top3Title: "Top 3 Resource Consumers",
-    readonlyBadge: "Read-only · Click to inspect in Detail",
+    top3Title: "Top 3 Consumers",
+    readonlyBadge: "Read-only · Details",
     autoSnapHint: "Auto Snapshot",
     every: "Every",
     aiDiag: "AI Diagnose",

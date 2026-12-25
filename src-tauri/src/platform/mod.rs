@@ -119,3 +119,24 @@ pub fn terminate_process(pid: u32, force: bool) -> ActionOutcome {
         ActionOutcome { ok: false, message: "Unsupported platform".into() }
     }
 }
+
+#[cfg(target_os = "macos")]
+pub fn configure_macos_popover(win: &tauri::WebviewWindow) {
+    let _ = win.set_visible_on_all_workspaces(true);
+    if let Ok(ptr) = win.ns_window() {
+        macos::configure_popover_window(ptr);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn configure_macos_popover(_win: &tauri::WebviewWindow) {}
+
+#[cfg(target_os = "macos")]
+pub fn configure_macos_main(win: &tauri::WebviewWindow) {
+    if let Ok(ptr) = win.ns_window() {
+        macos::configure_main_window(ptr);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn configure_macos_main(_win: &tauri::WebviewWindow) {}

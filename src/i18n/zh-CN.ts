@@ -22,7 +22,7 @@ export const zhCN = {
     scoreLabel: "综合压力",
     headroom: "余量",
     top3Title: "资源消耗 TOP 3",
-    readonlyBadge: "只读概览 · 点击进入详情操作",
+    readonlyBadge: "只读 · 点击查详情",
     autoSnapHint: "自动快照",
     every: "每",
     aiDiag: "AI 诊断",

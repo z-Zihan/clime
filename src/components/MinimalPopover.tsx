@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useEffect } from "react";
+import { api } from "../api/bridge";
 import type {
   AppFamily,
   AppSettings,
@@ -24,8 +25,6 @@ import {
   IconSpark,
   IconSun,
   IconThermo,
-  IconUpRight,
-  SentinelLogo,
 } from "./Icons";
 
 interface MinimalPopoverProps {
@@ -41,7 +40,7 @@ interface MinimalPopoverProps {
 /**
  * 100% Read-Only Minimal Mode Popover (anchored right under the Menu Bar icon):
  * - Zero destructive/mutation buttons.
- * - Compact single-screen layout (~428x446px) with Macro Pressure + pinned Top 3 consumers.
+ * - Tight, compact 360x312px layout with zero blank outer rim and pinned Top 3 consumers.
  * - Clicking any Top 3 app or footer action dismisses the popover and opens the full Detail Cockpit window.
  */
 export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
@@ -57,6 +56,17 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
   const top3: AppFamily[] = telemetry.apps.slice(0, 3);
   const scCol = severityColor(telemetry.macroScore);
 
+  useEffect(() => {
+    if (!nativeMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        void api.hidePopover();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [nativeMode]);
+
   const cadenceLabel =
     settings.autoSnapshotMinutes >= 60
       ? `${settings.autoSnapshotMinutes / 60}${t.snapshots.hour}`
@@ -68,26 +78,26 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
       style={
         nativeMode
           ? undefined
-          : { maxWidth: 428, margin: "0 auto", borderRadius: 16, boxShadow: "var(--shadow-win)" }
+          : { maxWidth: 360, margin: "0 auto", borderRadius: 14, boxShadow: "var(--shadow-win)" }
       }
       data-testid="minimal-popover"
     >
       {/* Top Macro Pressure Strip */}
-      <div style={{ padding: "15px 17px 13px", borderBottom: "1px solid var(--line)" }}>
+      <div style={{ padding: "11px 14px 9px", borderBottom: "1px solid var(--line)" }}>
         <div
           style={{
             display: "flex",
             alignItems: "baseline",
             justifyContent: "space-between",
-            gap: 8,
-            marginBottom: 9,
+            gap: 6,
+            marginBottom: 7,
           }}
         >
-          <div style={{ display: "flex", alignItems: "baseline", gap: 7 }}>
-            <span className="mono" style={{ fontSize: 30, fontWeight: 820, lineHeight: 1, color: scCol }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+            <span className="mono" style={{ fontSize: 26, fontWeight: 820, lineHeight: 1, color: scCol }}>
               {telemetry.macroScore}
             </span>
-            <span style={{ fontSize: 12, color: "var(--dim)" }}>
+            <span style={{ fontSize: 11.5, color: "var(--dim)" }}>
               {t.minimal.scoreLabel} · {t.minimal.headroom}{" "}
               <b className="mono" style={{ color: "var(--txt)" }}>
                 {telemetry.headroomPct}%
@@ -95,24 +105,24 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
             </span>
           </div>
 
-          <div className="mono" style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 11.5, color: "var(--dim)" }}>
-            <span className="ico" style={{ gap: 3, color: scCol }}>
-              <IconThermo size={12} />
+          <div className="mono" style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11, color: "var(--dim)" }}>
+            <span className="ico" style={{ gap: 2.5, color: scCol }}>
+              <IconThermo size={11} />
               {telemetry.tempC !== null ? `${Math.round(telemetry.tempC)}°C` : telemetry.thermalState}
             </span>
-            <span className="ico" style={{ gap: 3 }}>
-              <IconMemory size={12} />
+            <span className="ico" style={{ gap: 2.5 }}>
+              <IconMemory size={11} />
               {formatBytes(telemetry.swapUsedBytes, 1)}
             </span>
-            <span className="ico" style={{ gap: 3 }}>
-              <IconBolt size={12} />
+            <span className="ico" style={{ gap: 2.5 }}>
+              <IconBolt size={11} />
               {telemetry.wattsEst}W
             </span>
           </div>
         </div>
 
         {/* Single Resource Allocation Bar */}
-        <div className="stacked-track" style={{ marginBottom: 8 }}>
+        <div className="stacked-track" style={{ height: 5, marginBottom: 6 }}>
           {telemetry.allocations.map((seg, i) => (
             <div
               key={`${seg.name}-${i}`}
@@ -122,22 +132,22 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
           ))}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5, color: "var(--dim)" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11, color: "var(--dim)" }}>
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {lang === "zh-CN" ? telemetry.summaryZh : telemetry.summaryEn}
           </span>
-          <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)", flexShrink: 0 }}>
+          <span className="mono" style={{ fontSize: 10, color: "var(--muted)", flexShrink: 0 }}>
             {t.minimal.autoSnapHint} · {cadenceLabel}
           </span>
         </div>
       </div>
 
       {/* Pinned Read-Only Top 3 Consumers */}
-      <div style={{ padding: "12px 15px", flex: 1, display: "flex", flexDirection: "column", gap: 8 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--muted)", fontWeight: 600 }}>
+      <div style={{ padding: "8px 11px 9px", flex: 1, display: "flex", flexDirection: "column", gap: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 10.5, color: "var(--muted)", fontWeight: 600 }}>
           <span>{t.minimal.top3Title}</span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 500 }}>
-            <IconEye size={11} /> {t.minimal.readonlyBadge}
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 3.5, fontWeight: 500 }}>
+            <IconEye size={10.5} /> {t.minimal.readonlyBadge}
           </span>
         </div>
 
@@ -147,7 +157,7 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
             <div
               key={app.id}
               className="ro-app-card"
-              style={{ borderLeftColor: col }}
+              style={{ borderLeftColor: col, padding: "7px 9px" }}
               onClick={() => onOpenDetail("macro", app.id)}
               role="button"
               tabIndex={0}
@@ -155,19 +165,19 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
               data-testid={`minimal-top-app-${idx}`}
             >
               <div style={{ position: "relative", flexShrink: 0 }}>
-                <AppKindIcon kind={app.iconKind} size={34} />
+                <AppKindIcon kind={app.iconKind} size={28} />
                 <span
                   className="mono"
                   style={{
                     position: "absolute",
-                    left: -5,
-                    top: -5,
-                    width: 16,
-                    height: 16,
-                    borderRadius: 5,
+                    left: -4,
+                    top: -4,
+                    width: 14,
+                    height: 14,
+                    borderRadius: 4,
                     background: "var(--panel)",
                     border: "1px solid var(--line-hi)",
-                    fontSize: 9.5,
+                    fontSize: 9,
                     fontWeight: 800,
                     display: "grid",
                     placeItems: "center",
@@ -179,20 +189,20 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
               </div>
 
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 650, color: "var(--txt)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                <div style={{ fontSize: 12.5, fontWeight: 640, color: "var(--txt)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {app.name}
                 </div>
-                <div className="mono" style={{ fontSize: 11, color: "var(--dim)", marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                <div className="mono" style={{ fontSize: 10.5, color: "var(--dim)", marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   CPU {Math.round(app.cpuPct)}% · {formatBytes(app.memoryBytes, 1)} · {formatDuration(app.runTimeSecs, lang)}
                 </div>
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                <span className="mono" style={{ fontSize: 15, fontWeight: 780, color: col, minWidth: 22, textAlign: "right" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                <span className="mono" style={{ fontSize: 14, fontWeight: 780, color: col, minWidth: 20, textAlign: "right" }}>
                   {app.score}
                 </span>
                 <span style={{ color: "var(--muted)", display: "inline-flex" }}>
-                  <IconChevronRight size={13} />
+                  <IconChevronRight size={12} />
                 </span>
               </div>
             </div>
@@ -203,7 +213,7 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
       {/* Clean Native Footer Actions (All open the full 1180x800 Detail Cockpit window!) */}
       <div
         style={{
-          padding: "8px 10px",
+          padding: "6px 8px",
           background: "var(--surface-inset)",
           borderTop: "1px solid var(--line)",
           display: "flex",
@@ -212,46 +222,46 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
           gap: 4,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "nowrap", overflow: "hidden" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "nowrap", overflow: "hidden" }}>
           <button
             className="win-tab"
-            style={{ fontSize: 11.5, padding: "5px 7px", color: "#a5b4fc" }}
+            style={{ fontSize: 11, padding: "4px 6px", color: "var(--accent-ai)" }}
             onClick={() => onOpenDetail("ai", null)}
             data-testid="minimal-open-ai-btn"
           >
-            <IconSpark size={12} /> {t.minimal.aiDiag}
+            <IconSpark size={11.5} /> {t.minimal.aiDiag}
           </button>
           <button
             className="win-tab"
-            style={{ fontSize: 11.5, padding: "5px 7px" }}
+            style={{ fontSize: 11, padding: "4px 6px" }}
             onClick={() => onOpenDetail("snapshots", null)}
             data-testid="minimal-open-snapshots-btn"
           >
-            <IconClock size={12} /> {t.minimal.autoSnap}
+            <IconClock size={11.5} /> {t.minimal.autoSnap}
           </button>
           <button
             className="win-tab"
-            style={{ fontSize: 11.5, padding: "5px 7px" }}
+            style={{ fontSize: 11, padding: "4px 6px" }}
             onClick={() => onOpenDetail("macro", null)}
             data-testid="minimal-open-detail-btn"
           >
-            <IconLayers size={12} /> {t.minimal.openDetail}
+            <IconLayers size={11.5} /> {t.minimal.openDetail}
           </button>
           <button
             className="win-tab"
-            style={{ padding: "5px 6px" }}
+            style={{ padding: "4px 5px" }}
             onClick={() => onOpenDetail("settings", null)}
             title={t.minimal.settings}
             data-testid="minimal-open-settings-btn"
           >
-            <IconSliders size={13} />
+            <IconSliders size={12} />
           </button>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 1, flexShrink: 0 }}>
           <button
             className="win-tab"
-            style={{ padding: "5px 6px", fontSize: 11 }}
+            style={{ padding: "4px 5px", fontSize: 10.5 }}
             onClick={() => onChangeLang(lang === "zh-CN" ? "en-US" : "zh-CN")}
             title="Switch language / 切换语言"
             data-testid="minimal-lang-toggle"
@@ -260,12 +270,12 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
           </button>
           <button
             className="win-tab"
-            style={{ padding: "5px 6px" }}
+            style={{ padding: "4px 5px" }}
             onClick={() => onToggleTheme(resolvedTheme === "dark" ? "light" : "dark")}
             title={resolvedTheme === "dark" ? t.theme.switchToLight : t.theme.switchToDark}
             data-testid="minimal-theme-toggle"
           >
-            {resolvedTheme === "dark" ? <IconSun size={13} /> : <IconMoon size={13} />}
+            {resolvedTheme === "dark" ? <IconSun size={12} /> : <IconMoon size={12} />}
           </button>
         </div>
       </div>
