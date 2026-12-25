@@ -64,10 +64,23 @@
   --crit: #dc2626;
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+}
+
+@layer clime-reset {
+  body,
+  h1,
+  h2,
+  h3,
+  h4,
+  p,
+  ul,
+  ol {
+    margin: 0;
+  }
 }
 
 html, body, #root {
@@ -563,6 +576,111 @@ html.native-popover .popover-frame {
 .clime-md strong {
   color: var(--txt);
   font-weight: 700;
+}
+.clime-md h1,
+.clime-md h2,
+.clime-md h3,
+.clime-md h4 {
+  color: var(--txt);
+  font-weight: 700;
+  margin: 12px 0 6px;
+  line-height: 1.4;
+}
+.clime-md h1 { font-size: 15px; }
+.clime-md h2 { font-size: 14px; }
+.clime-md h3 { font-size: 13.5px; }
+.clime-md hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 10px 0;
+}
+.clime-md blockquote {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent-ai);
+  background: var(--ai-bg);
+  border-radius: 0 8px 8px 0;
+  color: var(--dim);
+}
+.clime-md a {
+  color: var(--accent-ai);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.clime-md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0;
+  border-radius: 10px;
+  border: 1px solid var(--line-hi);
+  background: var(--surface);
+}
+.clime-md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+}
+.clime-md thead {
+  background: var(--surface-hover);
+}
+.clime-md th {
+  font-weight: 660;
+  color: var(--txt);
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--line-hi);
+  white-space: nowrap;
+}
+.clime-md td {
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--line);
+  color: var(--txt);
+  vertical-align: top;
+}
+.clime-md tbody tr:last-child td {
+  border-bottom: none;
+}
+.clime-md tbody tr:hover td {
+  background: rgba(99, 102, 241, 0.05);
+}
+
+/* Dedicated AI Chat Container: guarantees zero overlap between message list and Sender */
+.clime-chat-shell {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.clime-chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.clime-chat-stream {
+  width: 100%;
+  max-height: 480px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.clime-chat-composer {
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  flex-shrink: 0;
+  position: relative;
+  z-index: 1;
 }
 @keyframes clime-spin {
   from { transform: rotate(0deg); }

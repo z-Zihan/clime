@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Bubble, Prompts, Sender, ThoughtChain } from "@ant-design/x";
 import type { BubbleItemType, ThoughtChainItemType } from "@ant-design/x";
 import { Alert, Button, Card, ConfigProvider, Space, Tag, theme as antdTheme } from "antd";
@@ -15,6 +15,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   TrendingUp,
   XCircle,
   Zap,
@@ -44,7 +45,18 @@ interface ChatMessage {
 
 const MarkdownContent: React.FC<{ text: string }> = ({ text }) => (
   <div className="clime-md">
-    <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        table: ({ children }) => (
+          <div className="clime-md-table-wrap">
+            <table>{children}</table>
+          </div>
+        ),
+      }}
+    >
+      {text}
+    </ReactMarkdown>
   </div>
 );
 
@@ -63,9 +75,26 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [chat, setChat] = useState<ChatMessage[]>([]);
+  const listRef = useRef<React.ComponentRef<typeof Bubble.List> | null>(null);
+  const streamRef = useRef<HTMLDivElement | null>(null);
 
   const isZh = lang === "zh-CN";
   const isDark = resolvedTheme === "dark";
+
+  useEffect(() => {
+    if (chat.length === 0 && !asking) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (streamRef.current) {
+        streamRef.current.scrollTo({
+          top: streamRef.current.scrollHeight,
+          behavior: "smooth",
+        });
+      } else {
+        listRef.current?.scrollTo({ key: undefined as unknown as string, block: "end" });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [chat.length, asking]);
 
   const sendFollowup = async (rawText: string) => {
     const q = rawText.trim();
@@ -201,24 +230,41 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
     ];
   }, [diagnosis, loading, asking, settings.model, settings.baseUrl, isZh]);
 
-  const bubbleItems: BubbleItemType[] = useMemo(
-    () =>
-      chat.map((m) => ({
-        key: m.id,
-        role: m.role === "user" ? "user" : m.role === "error" ? "error" : "ai",
-        placement: m.role === "user" ? "end" : "start",
-        shape: "corner",
-        variant: m.role === "user" ? "filled" : "outlined",
-        content: m.text,
-        footer:
-          m.role === "ai" && m.model ? (
-            <span style={{ fontSize: 11, color: "var(--muted)", fontFamily: "var(--font-mono)" }}>
+  const bubbleItems: BubbleItemType[] = useMemo(() => {
+    const items: BubbleItemType[] = chat.map((m) => ({
+      key: m.id,
+      role: m.role === "user" ? "user" : m.role === "error" ? "error" : "ai",
+      placement: m.role === "user" ? "end" : "start",
+      shape: "round",
+      variant: m.role === "user" ? "filled" : "outlined",
+      content: m.text,
+      header:
+        m.role === "ai" && m.model ? (
+          <Space size={6} style={{ marginBottom: 4 }}>
+            <Sparkles size={12} color="#6366f1" />
+            <span
+              className="mono"
+              style={{ fontSize: 11.5, fontWeight: 600, color: "var(--accent-ai)" }}
+            >
               {m.model}
             </span>
-          ) : undefined,
-      })),
-    [chat]
-  );
+          </Space>
+        ) : undefined,
+    }));
+
+    if (asking) {
+      items.push({
+        key: "ai-thinking",
+        role: "ai",
+        placement: "start",
+        shape: "round",
+        variant: "outlined",
+        loading: true,
+        content: "",
+      });
+    }
+    return items;
+  }, [chat, asking]);
 
   return (
     <ConfigProvider
@@ -473,6 +519,15 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
           title={isZh ? "快捷追问" : "Quick Follow-up Prompts"}
           items={starterPrompts}
           wrap
+          styles={{
+            title: { fontSize: 12, fontWeight: 660, color: "var(--dim)" },
+            item: {
+              background: "var(--surface)",
+              borderColor: "var(--line)",
+              borderRadius: 10,
+              color: "var(--txt)",
+            },
+          }}
           onItemClick={({ data }) => {
             if (typeof data.label === "string" && !asking) {
               void sendFollowup(data.label);
@@ -480,70 +535,117 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
           }}
         />
 
-        {/* Real LLM Follow-up Conversation (@ant-design/x Bubble.List + Sender) */}
-        <Card
-          size="small"
-          style={{ background: "var(--surface)", borderColor: "var(--line)" }}
-          styles={{ body: { display: "flex", flexDirection: "column", gap: 12 } }}
-        >
-          {chat.length > 0 && (
-            <Bubble.List
-              items={bubbleItems}
-              style={{ maxHeight: 380 }}
-              role={{
-                user: {
-                  placement: "end",
-                  shape: "corner",
-                  variant: "filled",
-                  styles: {
-                    content: {
-                      background: "var(--ai-bg)",
-                      border: "1px solid var(--ai-border)",
-                      color: "var(--txt)",
-                      maxWidth: "78%",
+        {/* Real LLM Follow-up Conversation (@ant-design/x Bubble.List + Sender, isolated non-overlapping layout) */}
+        <div className="clime-chat-shell" data-testid="ai-followup-chat">
+          <div className="clime-chat-header">
+            <Space size={8}>
+              <Sparkles size={14} color="#6366f1" />
+              <span style={{ fontSize: 13, fontWeight: 660, color: "var(--txt)" }}>
+                {isZh ? "追问对话" : "Follow-up Chat"}
+              </span>
+              {chat.length > 0 && (
+                <Tag style={{ marginInlineEnd: 0, fontSize: 11 }} className="mono">
+                  {chat.length} {isZh ? "条消息" : "msgs"}
+                </Tag>
+              )}
+            </Space>
+            {chat.length > 0 && (
+              <Button
+                size="small"
+                type="text"
+                icon={<Trash2 size={12} />}
+                onClick={() => {
+                  onRecordUiAction?.("clear_ai_followup_chat");
+                  setChat([]);
+                }}
+              >
+                {isZh ? "清空对话" : "Clear"}
+              </Button>
+            )}
+          </div>
+
+          {chat.length > 0 || asking ? (
+            <div className="clime-chat-stream" ref={streamRef}>
+              <Bubble.List
+                ref={listRef}
+                autoScroll={false}
+                items={bubbleItems}
+                styles={{
+                  scroll: { overflowY: "visible", maxHeight: "none" },
+                  bubble: { paddingBlock: 6 },
+                }}
+                role={{
+                  user: {
+                    placement: "end",
+                    shape: "round",
+                    variant: "filled",
+                    styles: {
+                      body: { maxWidth: "78%" },
+                      content: {
+                        background: "var(--ai-bg)",
+                        border: "1px solid var(--ai-border)",
+                        color: "var(--txt)",
+                        borderRadius: 14,
+                        padding: "9px 14px",
+                        overflowWrap: "break-word",
+                        wordBreak: "normal",
+                      },
                     },
                   },
-                },
-                ai: {
-                  placement: "start",
-                  shape: "corner",
-                  variant: "outlined",
-                  contentRender: (content: string) => <MarkdownContent text={content} />,
-                  styles: {
-                    body: { width: "100%", maxWidth: "92%" },
-                    content: {
-                      background: "var(--surface-inset)",
-                      border: "1px solid var(--line)",
-                      color: "var(--txt)",
+                  ai: {
+                    placement: "start",
+                    shape: "round",
+                    variant: "outlined",
+                    contentRender: (content: string) => <MarkdownContent text={content} />,
+                    styles: {
+                      body: { width: "100%", maxWidth: "94%" },
+                      content: {
+                        background: "var(--surface-inset)",
+                        border: "1px solid var(--line)",
+                        color: "var(--txt)",
+                        borderRadius: 14,
+                        padding: "12px 16px",
+                        width: "100%",
+                      },
                     },
                   },
-                },
-                error: {
-                  placement: "start",
-                  shape: "corner",
-                  variant: "outlined",
-                  styles: {
-                    body: { width: "100%", maxWidth: "92%" },
-                    content: {
-                      background: "var(--danger-bg)",
-                      border: "1px solid var(--danger-border)",
-                      color: "var(--danger-txt)",
+                  error: {
+                    placement: "start",
+                    shape: "round",
+                    variant: "outlined",
+                    styles: {
+                      body: { width: "100%", maxWidth: "94%" },
+                      content: {
+                        background: "var(--danger-bg)",
+                        border: "1px solid var(--danger-border)",
+                        color: "var(--danger-txt)",
+                        borderRadius: 12,
+                        padding: "10px 14px",
+                      },
                     },
                   },
-                },
-              }}
-            />
+                }}
+              />
+            </div>
+          ) : (
+            <div style={{ padding: "12px 14px 4px", fontSize: 12, color: "var(--muted)" }}>
+              {isZh
+                ? "可针对当前诊断结论或任意进程（如 accountsd、python3）继续追问，AI 会结合实时系统快照回答。"
+                : "Ask follow-up questions about this diagnosis or any process — replies use your live system telemetry."}
+            </div>
           )}
 
-          <Sender
-            value={question}
-            loading={asking}
-            autoSize={{ minRows: 1, maxRows: 4 }}
-            placeholder={t.ai.askPlaceholder}
-            onChange={(val) => setQuestion(val)}
-            onSubmit={(msg) => void sendFollowup(msg)}
-          />
-        </Card>
+          <div className="clime-chat-composer">
+            <Sender
+              value={question}
+              loading={asking}
+              autoSize={{ minRows: 1, maxRows: 4 }}
+              placeholder={t.ai.askPlaceholder}
+              onChange={(val) => setQuestion(val)}
+              onSubmit={(msg) => void sendFollowup(msg)}
+            />
+          </div>
+        </div>
       </div>
     </ConfigProvider>
   );

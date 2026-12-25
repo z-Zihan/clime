@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import App from "../App";
 import { api } from "../api/bridge";
@@ -101,5 +101,50 @@ describe("Clime UI Core Flows", () => {
     await waitFor(() => {
       expect((screen.getByTestId("logs-clear-all-btn") as HTMLButtonElement).disabled).toBe(true);
     });
+  });
+
+  it("renders AI follow-up chat with GFM Markdown tables cleanly separated above Sender", async () => {
+    vi.spyOn(api, "askAiFollowup").mockResolvedValueOnce({
+      ok: true,
+      modelUsed: "glm-5.4",
+      errorDetail: null,
+      reply: [
+        "**accountsd** 是 macOS 系统账户守护进程。",
+        "",
+        "| 指标 | 当前值 | 判断 |",
+        "| --- | --- | --- |",
+        "| CPU | 280% | 严重失控 |",
+        "| 运行时长 | 5089 分钟 | 疑似同步死循环 |",
+      ].join("\n"),
+    });
+
+    window.history.pushState({}, "", "/?window=main");
+    render(<App />);
+
+    await screen.findByTestId("detail-cockpit");
+    fireEvent.click(screen.getByTestId("nav-tab-ai"));
+
+    const chatBox = await screen.findByTestId("ai-followup-chat");
+    const textarea = chatBox.querySelector("textarea")!;
+    fireEvent.change(textarea, { target: { value: "accountsd 是干啥的？" } });
+    fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" });
+
+    const table = await waitFor(() => {
+      const el = chatBox.querySelector(".clime-md table");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(table.querySelectorAll("th").length).toBe(3);
+    expect(table.textContent).toContain("280%");
+
+    // Ensure stream and composer are strictly separate sibling sections (non-overlapping layout)
+    const stream = chatBox.querySelector(".clime-chat-stream");
+    const composer = chatBox.querySelector(".clime-chat-composer");
+    expect(stream).toBeTruthy();
+    expect(composer).toBeTruthy();
+    expect(stream!.nextElementSibling).toBe(composer);
+    // Ensure Bubble.List does NOT enable column-reverse autoScroll overlap
+    expect(chatBox.querySelector(".ant-bubble-list-autoscroll")).toBeNull();
+    vi.restoreAllMocks();
   });
 });
