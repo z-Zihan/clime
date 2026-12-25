@@ -103,7 +103,8 @@ describe("Clime UI Core Flows", () => {
     });
   });
 
-  it("renders AI follow-up chat with GFM Markdown tables cleanly separated above Sender", async () => {
+  it("never auto-runs AI diagnosis when opening AI tab, and renders follow-up Markdown tables cleanly above Sender", async () => {
+    const diagSpy = vi.spyOn(api, "runAiDiagnosis");
     vi.spyOn(api, "askAiFollowup").mockResolvedValueOnce({
       ok: true,
       modelUsed: "glm-5.4",
@@ -123,6 +124,10 @@ describe("Clime UI Core Flows", () => {
 
     await screen.findByTestId("detail-cockpit");
     fireEvent.click(screen.getByTestId("nav-tab-ai"));
+
+    // Must NEVER auto-fire LLM diagnosis on tab entry!
+    expect(await screen.findByTestId("ai-idle-ready-card")).toBeTruthy();
+    expect(diagSpy).not.toHaveBeenCalled();
 
     const chatBox = await screen.findByTestId("ai-followup-chat");
     const textarea = chatBox.querySelector("textarea")!;

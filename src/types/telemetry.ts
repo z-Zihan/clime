@@ -166,7 +166,7 @@ export interface AiActionSuggestion {
   priority: "P0" | "P1" | "P2";
   title: string;
   description: string;
-  actionType: "pause" | "terminate" | "inspect" | "tip";
+  actionType: "pause" | "resume" | "terminate" | "inspect" | "tip";
   targetFamilyId: string | null;
   targetPid: number | null;
 }

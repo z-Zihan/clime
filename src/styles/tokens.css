@@ -645,7 +645,46 @@ html.native-popover .popover-frame {
   background: rgba(99, 102, 241, 0.05);
 }
 
-/* Dedicated AI Chat Container: guarantees zero overlap between message list and Sender */
+/* Dedicated AI Diagnostics Column & Chat Container */
+.ai-studio-column {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ai-quick-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.ai-quick-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--dim);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.ai-quick-pill:hover:not(:disabled) {
+  border-color: var(--ai-border);
+  background: var(--ai-bg);
+  color: var(--txt);
+}
+.ai-quick-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .clime-chat-shell {
   display: flex;
   flex-direction: column;

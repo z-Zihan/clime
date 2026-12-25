@@ -31,7 +31,11 @@ struct DiffCompact<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AppCompact {
+    id: String,
     name: String,
+    path: Option<String>,
+    is_protected: bool,
+    can_pause: bool,
     score: u8,
     cpu_pct: f32,
     mem_gb: f64,
@@ -74,7 +78,11 @@ pub fn build_redacted_payload(
         .iter()
         .take(10)
         .map(|app| AppCompact {
+            id: app.id.clone(),
             name: redact_sensitive(&app.name),
+            path: app.exe_path.as_deref().map(redact_sensitive),
+            is_protected: app.is_protected,
+            can_pause: app.can_pause,
             score: app.score,
             cpu_pct: app.cpu_pct,
             mem_gb: ((app.memory_bytes as f64 / (1024.0 * 1024.0 * 1024.0)) * 100.0).round() / 100.0,

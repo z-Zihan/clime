@@ -1,36 +1,43 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Bubble, Prompts, Sender, ThoughtChain } from "@ant-design/x";
+import { Bubble, Sender, ThoughtChain } from "@ant-design/x";
 import type { BubbleItemType, ThoughtChainItemType } from "@ant-design/x";
-import { Alert, Button, Card, ConfigProvider, Space, Tag, theme as antdTheme } from "antd";
+import { Alert, Button, Card, ConfigProvider, Popconfirm, Space, Spin, Tag, theme as antdTheme } from "antd";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Flame,
+  Info,
   Loader2,
+  MemoryStick,
   PauseCircle,
+  PlayCircle,
   RefreshCw,
+  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Thermometer,
   Trash2,
-  TrendingUp,
+  X,
   XCircle,
-  Zap,
 } from "lucide-react";
-import { api } from "../api/bridge";
-import type { AiDiagnosisResponse, AppSettings, ResolvedTheme } from "../types/telemetry";
+import { api, formatBytes } from "../api/bridge";
+import type { AiDiagnosisResponse, AppSettings, MacroTelemetry, ResolvedTheme } from "../types/telemetry";
 import { useI18n } from "../i18n";
 
 interface AiDiagnosticsViewProps {
   settings: AppSettings;
   resolvedTheme: ResolvedTheme;
+  telemetry: MacroTelemetry;
   diagnosis: AiDiagnosisResponse | null;
   loading: boolean;
   focusAppId: string | null;
-  onRunDiagnosis: () => void;
+  onRunDiagnosis: (focusAppId?: string | null) => void | Promise<void>;
   onGoSettings: () => void;
   onExecuteAction: (actionType: string, familyId: string | null, pid: number | null) => void;
   onRecordUiAction?: (action: string, detail?: string) => void;
@@ -63,6 +70,7 @@ const MarkdownContent: React.FC<{ text: string }> = ({ text }) => (
 export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
   settings,
   resolvedTheme,
+  telemetry,
   diagnosis,
   loading,
   focusAppId,
@@ -75,11 +83,15 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [stepsExpanded, setStepsExpanded] = useState(false);
   const listRef = useRef<React.ComponentRef<typeof Bubble.List> | null>(null);
   const streamRef = useRef<HTMLDivElement | null>(null);
 
   const isZh = lang === "zh-CN";
   const isDark = resolvedTheme === "dark";
+  const topApp = telemetry.apps[0];
+  const focusedApp = focusAppId ? telemetry.apps.find((a) => a.id === focusAppId) : null;
+  const topName = focusedApp?.name ?? topApp?.name ?? (isZh ? "占用最高的进程" : "the top process");
 
   useEffect(() => {
     if (chat.length === 0 && !asking) return;
@@ -111,7 +123,7 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
     try {
       const res = await api.askAiFollowup({
         question: q,
-        focusAppId,
+        focusAppId: focusAppId ?? topApp?.id ?? null,
         priorSummary: diagnosis?.summary ?? null,
       });
       if (res.ok && res.reply.trim()) {
@@ -152,30 +164,38 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
     }
   };
 
-  const starterPrompts = useMemo(
+  const quickQuestions = useMemo(
     () => [
       {
-        key: "hot-lag",
-        icon: <Flame size={15} color="#f97316" />,
-        label: isZh ? "为什么现在机身发热或卡顿？" : "Why is my Mac running hot or slow right now?",
+        key: "what-is-top",
+        icon: <Info size={13} color="#6366f1" />,
+        label: isZh
+          ? `「${topName}」是干嘛的？能直接关掉吗？`
+          : `What is "${topName}" and is it safe to close?`,
       },
       {
-        key: "safe-pause",
-        icon: <Cpu size={15} color="#6366f1" />,
-        label: isZh ? "Top 1 进程能安全暂停吗？" : "Is the #1 top consumer safe to pause?",
+        key: "cool-order",
+        icon: <Flame size={13} color="#f97316" />,
+        label: isZh
+          ? "机身现在发烫，按什么顺序降温最快？"
+          : "My machine is running hot — fastest order to cool it down?",
       },
       {
-        key: "snap-diff",
-        icon: <TrendingUp size={15} color="#0ea5e9" />,
-        label: isZh ? "解读最近自动快照的负载变化" : "Explain the recent auto-snapshot load shift",
+        key: "safe-close",
+        icon: <Cpu size={13} color="#22c55e" />,
+        label: isZh
+          ? "当前哪些后台程序可以直接退出且不丢数据？"
+          : "Which background apps can I close safely right now?",
       },
       {
-        key: "cool-down",
-        icon: <Zap size={15} color="#22c55e" />,
-        label: isZh ? "给出立刻降温的优化顺序" : "Give me a fast cool-down action order",
+        key: "mem-relief",
+        icon: <MemoryStick size={13} color="#a855f7" />,
+        label: isZh
+          ? "内存和 Swap 偏高怎么安全快速释放？"
+          : "How can I safely relieve memory and Swap pressure?",
       },
     ],
-    [isZh]
+    [isZh, topName]
   );
 
   const thoughtItems: ThoughtChainItemType[] = useMemo(() => {
@@ -185,50 +205,35 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
     return [
       {
         key: "collect",
-        icon: <CheckCircle2 size={14} color="#22c55e" />,
-        title: isZh ? "采集实时遥测与快照差值" : "Collected live telemetry & snapshot diff",
-        description: isZh ? "已完成进程家族归并、热力/内存/磁盘综合打分" : "Aggregated process families and system pressure score",
+        icon: <CheckCircle2 size={13} color="#22c55e" />,
+        title: isZh ? "整理本机实时进程树、路径属性与自动快照差分" : "Collected live process tree, paths & snapshot diff",
         status: "success",
       },
       {
         key: "reason",
         icon: modelRunning ? (
-          <Loader2 size={14} className="clime-spin" color="#6366f1" />
+          <Loader2 size={13} className="clime-spin" color="#6366f1" />
         ) : hasErr ? (
-          <AlertTriangle size={14} color="#ef4444" />
+          <AlertTriangle size={13} color="#ef4444" />
         ) : (
-          <Sparkles size={14} color="#6366f1" />
+          <Sparkles size={13} color="#6366f1" />
         ),
         title: isLiveLlm
           ? isZh
-            ? `真实模型深度推理 · ${diagnosis?.modelUsed}`
-            : `Live LLM diagnosis · ${diagnosis?.modelUsed}`
+            ? `模型推理完成 · ${diagnosis?.modelUsed}`
+            : `Model analysis complete · ${diagnosis?.modelUsed}`
           : modelRunning
             ? isZh
-              ? `正在请求模型 (${settings.model})...`
-              : `Querying model (${settings.model})...`
+              ? `正在请求 ${settings.model} 分析进程用途与处理风险…`
+              : `Querying ${settings.model}…`
             : isZh
-              ? `未连上模型 (${settings.model})`
+              ? `未连接到 ${settings.model}`
               : `Model unavailable (${settings.model})`,
-        description: hasErr
-          ? diagnosis?.errorDetail
-          : isLiveLlm
-            ? isZh
-              ? "已基于实时进程树与快照上下文生成诊断"
-              : "Generated analysis from live process tree and snapshot context"
-            : settings.baseUrl,
+        description: hasErr ? diagnosis?.errorDetail : undefined,
         status: modelRunning ? "loading" : isLiveLlm ? "success" : "error",
-        collapsible: Boolean(diagnosis?.breakdown?.length),
-        content: diagnosis?.breakdown?.length ? (
-          <ul style={{ margin: "4px 0 0 16px", padding: 0, fontSize: 12, lineHeight: 1.65 }}>
-            {diagnosis.breakdown.map((b, i) => (
-              <li key={i}>{b}</li>
-            ))}
-          </ul>
-        ) : undefined,
       },
     ];
-  }, [diagnosis, loading, asking, settings.model, settings.baseUrl, isZh]);
+  }, [diagnosis, loading, asking, settings.model, isZh]);
 
   const bubbleItems: BubbleItemType[] = useMemo(() => {
     const items: BubbleItemType[] = chat.map((m) => ({
@@ -242,10 +247,7 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
         m.role === "ai" && m.model ? (
           <Space size={6} style={{ marginBottom: 4 }}>
             <Sparkles size={12} color="#6366f1" />
-            <span
-              className="mono"
-              style={{ fontSize: 11.5, fontWeight: 600, color: "var(--accent-ai)" }}
-            >
+            <span className="mono" style={{ fontSize: 11.5, fontWeight: 600, color: "var(--accent-ai)" }}>
               {m.model}
             </span>
           </Space>
@@ -277,14 +279,12 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
         },
       }}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: 14 }} data-testid="ai-diagnostics-view">
-        {/* Top Studio Header */}
+      <div className="ai-studio-column" data-testid="ai-diagnostics-view">
+        {/* Slim Header & Control Bar */}
         <Card
           size="small"
-          style={{
-            background: "var(--surface)",
-            borderColor: "var(--line)",
-          }}
+          style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+          styles={{ body: { padding: "12px 16px" } }}
         >
           <div
             style={{
@@ -295,12 +295,12 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
               gap: 10,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
+            <Space size={10} wrap>
               <div
                 style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 11,
+                  width: 32,
+                  height: 32,
+                  borderRadius: 9,
                   background: "var(--ai-btn-bg)",
                   display: "grid",
                   placeItems: "center",
@@ -308,17 +308,30 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
                   flexShrink: 0,
                 }}
               >
-                <Sparkles size={18} />
+                <Sparkles size={16} />
               </div>
               <div>
-                <div style={{ fontSize: 15, fontWeight: 740, color: "var(--txt)" }}>
+                <div style={{ fontSize: 14.5, fontWeight: 720, color: "var(--txt)", lineHeight: 1.3 }}>
                   {t.ai.title}
                 </div>
-                <div style={{ fontSize: 12, color: "var(--dim)", marginTop: 2 }}>
-                  {t.ai.subtitle}
+                <div style={{ fontSize: 11.5, color: "var(--dim)", marginTop: 2 }}>
+                  {isZh
+                    ? "用大白话说明高占用进程是什么、能不能安全关闭以及降温步骤"
+                    : "Plain-language explanation of what processes do, whether they are safe to close, and safe next steps"}
                 </div>
               </div>
-            </div>
+              {focusedApp && (
+                <Tag
+                  color="geekblue"
+                  closable
+                  onClose={() => void onRunDiagnosis(null)}
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  {isZh ? `聚焦：${focusedApp.name}` : `Focus: ${focusedApp.name}`}
+                  <X size={10} style={{ marginLeft: 3 }} />
+                </Tag>
+              )}
+            </Space>
 
             <Space size={8} wrap>
               <Button
@@ -336,216 +349,376 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
                 type="primary"
                 size="small"
                 loading={loading}
-                icon={<RefreshCw size={13} />}
+                icon={diagnosis ? <RefreshCw size={13} /> : <Sparkles size={13} />}
                 onClick={() => {
-                  onRecordUiAction?.("click_rerun_ai_diagnosis", settings.model);
-                  onRunDiagnosis();
+                  onRecordUiAction?.("click_run_ai_diagnosis", settings.model);
+                  void onRunDiagnosis(focusAppId);
                 }}
+                data-testid="ai-run-diagnosis-btn"
               >
-                {loading ? t.ai.running : t.ai.rerun}
+                {loading
+                  ? t.ai.running
+                  : diagnosis
+                    ? t.ai.rerun
+                    : isZh
+                      ? "开始本次诊断"
+                      : "Run Diagnosis"}
               </Button>
             </Space>
           </div>
         </Card>
 
-        {/* Crisp Error Banner if real LLM failed */}
-        {diagnosis?.usedOfflineFallback && (
-          <Alert
-            type={diagnosis.errorDetail ? "error" : "warning"}
-            showIcon
-            icon={<AlertTriangle size={16} />}
-            message={
-              diagnosis.errorDetail
-                ? isZh
-                  ? "模型调用失败，已暂时展示离线基础分析"
-                  : "Model request failed — showing offline baseline"
-                : isZh
-                  ? "尚未配置在线模型，当前为离线基础分析"
-                  : "No online model configured — showing offline baseline"
-            }
-            description={diagnosis.errorDetail || t.ai.offlineNote}
-            action={
-              <Button
-                size="small"
-                type="primary"
-                ghost
-                onClick={() => {
-                  onRecordUiAction?.("click_switch_model_from_banner", settings.model);
-                  onGoSettings();
-                }}
-              >
-                {t.ai.switchModel}
-              </Button>
-            }
-            data-testid="ai-fallback-banner"
-          />
-        )}
-
-        {/* Diagnostic Reasoning Chain (@ant-design/x ThoughtChain, collapsed by default to keep focus sharp) */}
-        <Card
-          size="small"
-          style={{ background: "var(--surface)", borderColor: "var(--line)" }}
-          styles={{ body: { padding: "8px 14px" } }}
-        >
-          <ThoughtChain items={thoughtItems} defaultExpandedKeys={[]} line="dashed" />
-        </Card>
-
-        {/* Structured Diagnosis Result (Markdown Rendered) */}
-        {diagnosis ? (
+        {/* Single Primary Area: Idle (ready) / Loading / Result */}
+        {loading && !diagnosis ? (
           <Card
-            size="small"
+            style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+            styles={{ body: { padding: "36px 20px", textAlign: "center" } }}
+          >
+            <Space direction="vertical" size={12} align="center">
+              <Spin size="default" />
+              <div style={{ fontSize: 14, fontWeight: 640, color: "var(--txt)" }}>
+                {isZh
+                  ? `正在调用 ${settings.model} 深度排查本机负载…`
+                  : `Analyzing system telemetry with ${settings.model}…`}
+              </div>
+              <div style={{ fontSize: 12, color: "var(--dim)" }}>
+                {isZh
+                  ? "正在结合实时进程路径、系统保护等级与快照差分，生成通俗说明与安全处理建议"
+                  : "Correlating live process paths, OS protection flags, and snapshot diffs"}
+              </div>
+            </Space>
+          </Card>
+        ) : !diagnosis ? (
+          <Card
+            style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+            styles={{ body: { padding: "24px 20px" } }}
+            data-testid="ai-idle-ready-card"
+          >
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", gap: 14 }}>
+              <div style={{ fontSize: 15, fontWeight: 700, color: "var(--txt)" }}>
+                {isZh ? "实时遥测上下文已就绪，等待你发起诊断" : "Live telemetry is ready whenever you want a diagnosis"}
+              </div>
+
+              <Space size={[8, 8]} wrap style={{ justifyContent: "center" }}>
+                <Tag icon={<Flame size={11} />} color={telemetry.macroScore >= 75 ? "error" : telemetry.macroScore >= 50 ? "warning" : "success"}>
+                  {isZh ? `综合压力 ${telemetry.macroScore}/100` : `Pressure ${telemetry.macroScore}/100`}
+                </Tag>
+                {telemetry.tempC !== null && (
+                  <Tag icon={<Thermometer size={11} />} color="orange">
+                    {telemetry.tempC.toFixed(1)}°C
+                  </Tag>
+                )}
+                <Tag icon={<MemoryStick size={11} />} color="purple">
+                  {isZh
+                    ? `内存压力 ${telemetry.memoryPressurePct}% · Swap ${formatBytes(telemetry.swapUsedBytes, 1)}`
+                    : `Memory ${telemetry.memoryPressurePct}% · Swap ${formatBytes(telemetry.swapUsedBytes, 1)}`}
+                </Tag>
+                {topApp && (
+                  <Tag color="blue">
+                    {isZh
+                      ? `当前最高占用：${topApp.name} (CPU ${Math.round(topApp.cpuPct)}%, ${formatBytes(topApp.memoryBytes, 1)})`
+                      : `Top consumer: ${topApp.name}`}
+                  </Tag>
+                )}
+              </Space>
+
+              <Button
+                type="primary"
+                size="large"
+                icon={<Sparkles size={15} />}
+                onClick={() => {
+                  onRecordUiAction?.("click_run_ai_diagnosis", settings.model);
+                  void onRunDiagnosis(focusAppId);
+                }}
+                data-testid="ai-start-cta-btn"
+              >
+                {isZh ? "开始本次 AI 诊断" : "Start AI Diagnosis"}
+              </Button>
+
+              <div style={{ fontSize: 12, color: "var(--muted)", maxWidth: 520, lineHeight: 1.6 }}>
+                {isZh
+                  ? "为避免浪费额度，切换页面不会自动发请求。点击按钮后仅发送脱敏后的进程占用与快照摘要（自动隐去路径用户名和密钥）。"
+                  : "Clime never auto-sends API requests when you open this tab. Click to send redacted telemetry to your configured model."}
+              </div>
+            </div>
+          </Card>
+        ) : (
+          <Card
             style={{
               background: "var(--surface)",
-              borderColor: "var(--ai-border)",
-              boxShadow: isDark
-                ? "0 8px 28px rgba(0, 0, 0, 0.28)"
-                : "0 8px 24px rgba(79, 70, 229, 0.06)",
+              borderColor: diagnosis.usedOfflineFallback ? "var(--line)" : "var(--ai-border)",
             }}
+            styles={{ body: { display: "flex", flexDirection: "column", gap: 14 } }}
           >
+            {/* Compact 1-line collapsible reasoning summary */}
             <div
               style={{
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                marginBottom: 10,
-                paddingBottom: 8,
+                gap: 8,
+                paddingBottom: 10,
                 borderBottom: "1px solid var(--line)",
               }}
             >
-              <Space size={8}>
-                <Sparkles size={14} color="#6366f1" />
-                <span style={{ fontSize: 12.5, fontWeight: 700, color: "var(--txt)" }}>
-                  {t.ai.rootCause}
+              <Space size={8} wrap>
+                {diagnosis.usedOfflineFallback ? (
+                  <AlertTriangle size={14} color="#f59e0b" />
+                ) : (
+                  <CheckCircle2 size={14} color="#22c55e" />
+                )}
+                <span style={{ fontSize: 12.5, fontWeight: 660, color: "var(--txt)" }}>
+                  {diagnosis.usedOfflineFallback
+                    ? isZh
+                      ? "离线基础分析"
+                      : "Offline Baseline"
+                    : isZh
+                      ? "AI 诊断报告"
+                      : "AI Diagnosis Report"}
                 </span>
+                <Tag
+                  color={diagnosis.usedOfflineFallback ? "orange" : "geekblue"}
+                  className="mono"
+                  style={{ marginInlineEnd: 0, fontSize: 11 }}
+                >
+                  {diagnosis.modelUsed}
+                </Tag>
               </Space>
-              <Tag color={diagnosis.usedOfflineFallback ? "orange" : "geekblue"} style={{ marginInlineEnd: 0 }}>
-                <span className="mono">{diagnosis.modelUsed}</span>
-              </Tag>
+
+              <Button
+                size="small"
+                type="text"
+                icon={stepsExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                onClick={() => setStepsExpanded((v) => !v)}
+              >
+                {stepsExpanded
+                  ? isZh
+                    ? "收起排查过程"
+                    : "Hide Steps"
+                  : isZh
+                    ? "查看排查过程"
+                    : "Show Steps"}
+              </Button>
             </div>
 
+            {stepsExpanded && (
+              <div
+                style={{
+                  background: "var(--surface-inset)",
+                  border: "1px solid var(--line)",
+                  borderRadius: 10,
+                  padding: "8px 12px",
+                }}
+              >
+                <ThoughtChain items={thoughtItems} defaultExpandedKeys={["collect", "reason"]} line="dashed" />
+              </div>
+            )}
+
+            {diagnosis.usedOfflineFallback && (
+              <Alert
+                type={diagnosis.errorDetail ? "error" : "warning"}
+                showIcon
+                icon={<AlertTriangle size={16} />}
+                message={
+                  diagnosis.errorDetail
+                    ? isZh
+                      ? "模型调用失败，当前展示离线基础分析"
+                      : "Model request failed — showing offline baseline"
+                    : isZh
+                      ? "尚未配置在线模型 API Key"
+                      : "No online API Key configured"
+                }
+                description={diagnosis.errorDetail || t.ai.offlineNote}
+                action={
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    onClick={() => {
+                      onRecordUiAction?.("click_switch_model_from_banner", settings.model);
+                      onGoSettings();
+                    }}
+                  >
+                    {t.ai.switchModel}
+                  </Button>
+                }
+                data-testid="ai-fallback-banner"
+              />
+            )}
+
+            {/* Root-Cause Summary + Process Explanations */}
             <MarkdownContent text={diagnosis.summary} />
 
             {diagnosis.breakdown.length > 0 && (
               <div
                 style={{
-                  marginTop: 12,
-                  paddingTop: 10,
-                  borderTop: "1px dashed var(--line)",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
+                  background: "var(--surface-inset)",
+                  border: "1px solid var(--line)",
+                  borderRadius: 10,
+                  padding: "12px 14px",
                 }}
               >
-                {diagnosis.breakdown.map((line, i) => (
-                  <div key={i} style={{ fontSize: 12.5, color: "var(--dim)", lineHeight: 1.6 }}>
-                    <MarkdownContent text={`- ${line}`} />
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {diagnosis.actions.length > 0 && (
-              <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--line)" }}>
-                <div style={{ fontSize: 12, fontWeight: 680, color: "var(--dim)", marginBottom: 9 }}>
-                  {t.ai.actionsTitle}
+                <div style={{ fontSize: 12, fontWeight: 680, color: "var(--dim)", marginBottom: 8 }}>
+                  {isZh ? "主要进程说明与实测依据" : "Key Processes & Evidence"}
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {diagnosis.actions.map((act, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        background: "var(--surface-inset)",
-                        border: "1px solid var(--line)",
-                        borderRadius: 11,
-                        padding: "11px 13px",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 12,
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <Space size={8} wrap style={{ marginBottom: 3 }}>
-                          <Tag
-                            color={act.priority === "P0" ? "volcano" : act.priority === "P1" ? "purple" : "blue"}
-                            style={{ marginInlineEnd: 0, fontWeight: 700 }}
-                          >
-                            {act.priority}
-                          </Tag>
-                          <span style={{ fontSize: 13, fontWeight: 650, color: "var(--txt)" }}>
-                            {act.title}
-                          </span>
-                        </Space>
-                        <div style={{ fontSize: 12, color: "var(--dim)", lineHeight: 1.55 }}>
-                          {act.description}
-                        </div>
-                      </div>
-                      <Button
-                        size="small"
-                        type={act.priority === "P0" ? "primary" : "default"}
-                        danger={act.priority === "P0"}
-                        icon={
-                          act.actionType === "pause" ? (
-                            <PauseCircle size={13} />
-                          ) : act.actionType === "terminate" ? (
-                            <XCircle size={13} />
-                          ) : (
-                            <ArrowUpRight size={13} />
-                          )
-                        }
-                        onClick={() => {
-                          onRecordUiAction?.(`click_ai_action_${act.actionType}`, act.title);
-                          onExecuteAction(act.actionType, act.targetFamilyId, act.targetPid);
-                        }}
-                      >
-                        {act.actionType === "pause" ? t.detail.gentlePause : t.detail.killSingle}
-                      </Button>
+                <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                  {diagnosis.breakdown.map((line, i) => (
+                    <div key={i} style={{ fontSize: 12.5, color: "var(--txt)", lineHeight: 1.6 }}>
+                      <MarkdownContent text={`- ${line}`} />
                     </div>
                   ))}
                 </div>
               </div>
             )}
-          </Card>
-        ) : (
-          <Card size="small" style={{ background: "var(--surface)", borderColor: "var(--line)" }}>
-            <div style={{ padding: 20, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>
-              {loading ? t.ai.running : "—"}
-            </div>
+
+            {/* Actionable Safe Suggestions */}
+            {diagnosis.actions.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 680, color: "var(--dim)" }}>
+                  {t.ai.actionsTitle}
+                </div>
+                {diagnosis.actions.map((act, idx) => {
+                  const isPause = act.actionType === "pause";
+                  const isResume = act.actionType === "resume";
+                  const isTerminate = act.actionType === "terminate";
+                  const isInspect = act.actionType === "inspect";
+                  const isTip = !isPause && !isResume && !isTerminate && !isInspect;
+
+                  return (
+                    <div
+                      key={idx}
+                      style={{
+                        background: "var(--surface-inset)",
+                        border: "1px solid var(--line)",
+                        borderRadius: 10,
+                        padding: "10px 13px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ flex: 1, minWidth: 220 }}>
+                        <Space size={7} wrap style={{ marginBottom: 3 }}>
+                          <Tag
+                            color={
+                              act.priority === "P0"
+                                ? "volcano"
+                                : act.priority === "P1"
+                                  ? "purple"
+                                  : isTip
+                                    ? "cyan"
+                                    : "blue"
+                            }
+                            style={{ marginInlineEnd: 0, fontWeight: 700, fontSize: 11 }}
+                          >
+                            {isTip ? (isZh ? "建议" : "TIP") : act.priority}
+                          </Tag>
+                          <span style={{ fontSize: 13, fontWeight: 650, color: "var(--txt)" }}>
+                            {act.title}
+                          </span>
+                        </Space>
+                        {act.description && (
+                          <div style={{ fontSize: 12, color: "var(--dim)", lineHeight: 1.55 }}>
+                            {act.description}
+                          </div>
+                        )}
+                      </div>
+
+                      {isPause && (act.targetFamilyId || act.targetPid) && (
+                        <Popconfirm
+                          title={isZh ? `温和暂停「${act.title}」？` : `Gently pause "${act.title}"?`}
+                          description={
+                            isZh
+                              ? "将挂起进程调度并保留当前进度，随时可一键恢复。"
+                              : "Suspends CPU scheduling without losing progress; resumable anytime."
+                          }
+                          okText={t.detail.gentlePause}
+                          cancelText={t.snapshots.cancel}
+                          onConfirm={() => {
+                            onRecordUiAction?.("click_ai_action_pause", act.title);
+                            onExecuteAction("pause", act.targetFamilyId, act.targetPid);
+                          }}
+                        >
+                          <Button size="small" type="primary" danger icon={<PauseCircle size={13} />}>
+                            {t.detail.gentlePause}
+                          </Button>
+                        </Popconfirm>
+                      )}
+
+                      {isResume && act.targetFamilyId && (
+                        <Button
+                          size="small"
+                          icon={<PlayCircle size={13} />}
+                          onClick={() => {
+                            onRecordUiAction?.("click_ai_action_resume", act.title);
+                            onExecuteAction("resume", act.targetFamilyId, null);
+                          }}
+                        >
+                          {t.detail.resume}
+                        </Button>
+                      )}
+
+                      {isTerminate && act.targetPid && (
+                        <Popconfirm
+                          title={isZh ? `仅结束子进程 PID ${act.targetPid}？` : `Terminate PID ${act.targetPid}?`}
+                          description={
+                            isZh
+                              ? "将向该子进程发送退出信号，未保存的临时工作可能会丢失。"
+                              : "Sends termination signal to this PID; unsaved work in it may be lost."
+                          }
+                          okText={t.detail.killSingle}
+                          cancelText={t.snapshots.cancel}
+                          okButtonProps={{ danger: true }}
+                          onConfirm={() => {
+                            onRecordUiAction?.("click_ai_action_terminate", String(act.targetPid));
+                            onExecuteAction("terminate", act.targetFamilyId, act.targetPid);
+                          }}
+                        >
+                          <Button size="small" danger icon={<XCircle size={13} />}>
+                            {t.detail.killSingle}
+                          </Button>
+                        </Popconfirm>
+                      )}
+
+                      {isInspect && (
+                        <Button
+                          size="small"
+                          icon={<ArrowUpRight size={13} />}
+                          onClick={() => {
+                            onRecordUiAction?.("click_ai_action_inspect", act.targetFamilyId ?? act.title);
+                            onExecuteAction("inspect", act.targetFamilyId, null);
+                          }}
+                        >
+                          {isZh ? "查看进程详情" : "Inspect App"}
+                        </Button>
+                      )}
+
+                      {isTip && (
+                        <Tag icon={<ShieldAlert size={11} />} style={{ marginInlineEnd: 0 }}>
+                          {isZh ? "手动操作指引" : "Manual Guide"}
+                        </Tag>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </Card>
         )}
 
-        {/* Quick Diagnostic Prompts (@ant-design/x Prompts) */}
-        <Prompts
-          title={isZh ? "快捷追问" : "Quick Follow-up Prompts"}
-          items={starterPrompts}
-          wrap
-          styles={{
-            title: { fontSize: 12, fontWeight: 660, color: "var(--dim)" },
-            item: {
-              background: "var(--surface)",
-              borderColor: "var(--line)",
-              borderRadius: 10,
-              color: "var(--txt)",
-            },
-          }}
-          onItemClick={({ data }) => {
-            if (typeof data.label === "string" && !asking) {
-              void sendFollowup(data.label);
-            }
-          }}
-        />
-
-        {/* Real LLM Follow-up Conversation (@ant-design/x Bubble.List + Sender, isolated non-overlapping layout) */}
+        {/* Integrated Follow-up Chat Section (Single Clean Box, Zero Overlap) */}
         <div className="clime-chat-shell" data-testid="ai-followup-chat">
           <div className="clime-chat-header">
             <Space size={8}>
               <Sparkles size={14} color="#6366f1" />
               <span style={{ fontSize: 13, fontWeight: 660, color: "var(--txt)" }}>
-                {isZh ? "追问对话" : "Follow-up Chat"}
+                {isZh ? "直接提问 / 追问对话" : "Ask / Follow-up"}
               </span>
               {chat.length > 0 && (
                 <Tag style={{ marginInlineEnd: 0, fontSize: 11 }} className="mono">
-                  {chat.length} {isZh ? "条消息" : "msgs"}
+                  {chat.length} {isZh ? "条" : "msgs"}
                 </Tag>
               )}
             </Space>
@@ -564,7 +737,23 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
             )}
           </div>
 
-          {chat.length > 0 || asking ? (
+          {/* Compact practical quick-ask pills */}
+          <div className="ai-quick-pills">
+            {quickQuestions.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className="ai-quick-pill"
+                disabled={asking}
+                onClick={() => void sendFollowup(item.label)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+
+          {(chat.length > 0 || asking) && (
             <div className="clime-chat-stream" ref={streamRef}>
               <Bubble.List
                 ref={listRef}
@@ -626,12 +815,6 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
                   },
                 }}
               />
-            </div>
-          ) : (
-            <div style={{ padding: "12px 14px 4px", fontSize: 12, color: "var(--muted)" }}>
-              {isZh
-                ? "可针对当前诊断结论或任意进程（如 accountsd、python3）继续追问，AI 会结合实时系统快照回答。"
-                : "Ask follow-up questions about this diagnosis or any process — replies use your live system telemetry."}
             </div>
           )}
 

@@ -594,18 +594,18 @@ export const api = {
       usedOfflineFallback: false,
       summary:
         mockSettings.language === "en-US"
-          ? `System pressure sits at ${mockLive.macroScore}/100 (${mockLive.headroomPct}% headroom). Primary driver is ${focus.name} (CPU ${focus.cpuPct}%, ${(focus.memoryBytes / GB).toFixed(1)} GB RAM) alongside an idle Chrome renderer consuming 3.1 GB.`
-          : `对比最新自动快照：当前整机综合压力 ${mockLive.macroScore}/100（剩余可用余量 ${mockLive.headroomPct}%）。首要消耗源为「${focus.name}」（持续占用 CPU ${focus.cpuPct}% 与 ${(focus.memoryBytes / GB).toFixed(1)} GB 物理内存），次要异常源为 Chrome 闲置标签页进程（PID 12904）。`,
+          ? `System pressure is elevated (${mockLive.macroScore}/100) with ${mockLive.headroomPct}% headroom left. The main driver is ${focus.name} (CPU ${focus.cpuPct}%, ${(focus.memoryBytes / GB).toFixed(1)} GB RAM). It is a local script you can gently pause without losing progress.`
+          : `当前整机负载偏高（综合压力 ${mockLive.macroScore}/100，剩余可用余量 ${mockLive.headroomPct}%）。主要发热和占用来源是「${focus.name}」，它属于本地后台任务进程，可以随时安全暂停而不丢进度。`,
       breakdown: [
         mockSettings.language === "en-US"
-          ? `Thermal state: ${mockLive.thermalState}, estimated draw ${mockLive.wattsEst}W`
-          : `热力与功耗：${mockLive.thermalState}，估算整机功耗 ${mockLive.wattsEst}W`,
+          ? `${focus.name} — Local CLI task: safe to gently pause (SIGSTOP) and resume anytime without losing checkpoint state.`
+          : `${focus.name} — 本地后台脚本：占用 CPU ${focus.cpuPct}% 与 ${(focus.memoryBytes / GB).toFixed(1)} GB 内存，**可安全温和暂停**，不会丢进度，随时可一键恢复。`,
         mockSettings.language === "en-US"
-          ? `Memory pressure ${mockLive.memoryPressurePct}%, Swap ${(mockLive.swapUsedBytes / GB).toFixed(1)} GB`
-          : `内存压力 ${mockLive.memoryPressurePct}%，Swap 交换区 ${(mockLive.swapUsedBytes / GB).toFixed(1)} GB`,
+          ? `Google Chrome — Desktop browser: safe to close unused tabs (e.g. PID 12904) without affecting other tabs.`
+          : `Google Chrome — 桌面浏览器：闲置硬件加速子进程（PID 12904）占用偏高，**可直接关闭闲置标签页**，不会影响其他已保存工作。`,
         mockSettings.language === "en-US"
-          ? "Long-running background CLI task detected (> 40 mins)"
-          : "检测到后台长时高负载任务已持续超过 40 分钟",
+          ? `Memory & Swap: ${mockLive.memoryPressurePct}% memory pressure with ${(mockLive.swapUsedBytes / GB).toFixed(1)} GB Swap used.`
+          : `内存与交换区：当前内存压力 ${mockLive.memoryPressurePct}%，Swap 交换区占用 ${(mockLive.swapUsedBytes / GB).toFixed(1)} GB，建议先释放高内存标签页。`,
       ],
       actions: [
         focus.canPause

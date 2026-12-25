@@ -213,9 +213,27 @@ pub async fn run_diagnosis(
 
     if can_call_remote && error_detail.is_none() {
         let system_prompt = if language.starts_with("en") {
-            "You are Clime, a concise macOS/Windows performance & thermal diagnostics engineer. Analyze the redacted JSON telemetry and snapshot diff. Respond ONLY with valid JSON containing keys: summary (string, 2-3 direct sentences), breakdown (array of 3-4 short evidence strings), actions (array of {priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:string|null, targetPid:number|null})."
+            "You are Clime, a plain-spoken macOS/Windows performance & thermal assistant for everyday and developer users. \
+Rules: \
+1) NEVER output raw JSON/code field names such as macroScore, critical, serious, headroomPct, or thermalState; translate them into clear plain language (e.g. 'high thermal load', 'pressure 84/100'). \
+2) Users often do NOT know what a system daemon or process does, or whether it is safe to close. For every major process mentioned, explicitly state: (a) what this program/service is (built-in OS daemon vs third-party app vs dev script), and (b) whether it is safe to close/pause/restart (and what happens if stopped). \
+3) Do NOT repeat the same facts between summary and breakdown. \
+4) Respond ONLY with valid JSON matching: \
+{\
+  \"summary\": \"1-2 concise plain sentences answering what is slowing down/heating up the machine and the primary root cause.\",\
+  \"breakdown\": [\"3-4 short bullet strings explaining each top abnormal process/system factor: what it does + whether safe to close/pause + key measured metric\"],\
+  \"actions\": [{\"priority\":\"P0|P1|P2\",\"title\":\"clear short action title\",\"description\":\"what it does and safety/data-loss note\",\"actionType\":\"pause|terminate|inspect|tip\",\"targetFamilyId\":\"matching apps[].id or null\",\"targetPid\":\"matching child PID number or null\"}]\
+} \
+Only use actionType 'pause' for non-protected pausable apps, 'terminate' for safe single-PID termination, 'inspect' to highlight an app in detail view, and 'tip' for OS settings / manual steps (e.g. macOS system daemons that should be restarted safely or checked in System Settings)."
         } else {
-            "你是 Clime（机候）macOS/Windows 性能与散热诊断专家。请基于脱敏后的整机宏观压力 JSON 和快照差分，直接输出严格 JSON（不要额外 markdown 说明），包含字段：summary（2-3 句直击根因）、breakdown（3-4 条简短证据字符串数组）、actions（数组，每项含 priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:string|null, targetPid:number|null）。"
+            "你是 Clime（机候）的电脑性能与散热诊断助手，面向普通用户与开发者，请用通俗易懂、直接明了的中文回答。\
+必须遵守以下规则：\
+1) 严禁直接输出原始字段名或英文状态码（如 macroScore、critical、serious、headroomPct、thermalState），必须改写为大白话（例如「整机负载偏高（84/100）」「机身处于高温降频边缘」）。\
+2) 用户往往不知道这些进程是干嘛的、能不能关。凡提到主要异常进程或后台服务，必须说清两点：① 它是什么程序（系统自带核心服务 / 第三方软件 / 本地开发脚本，负责什么）；② 能不能安全关掉或暂停（会不会丢数据、是否需要手动重启还是系统会自动拉起）。\
+3) summary 与 breakdown 严禁重复车轱辘话：summary 用 1-2 句话直接说清当前卡顿/发热的主因与紧急程度；breakdown 用 3-4 条精简要点分别说清主要异常进程（是什么 + 能不能关 + 实测数据）或内存/温度瓶颈。\
+4) 只输出严格合法 JSON（不要包裹 markdown 代码块），格式如下：\
+{\"summary\":\"1-2 句直击主因的结论\",\"breakdown\":[\"要点1（含程序用途、能否安全关闭与实测数据）\",\"要点2\",\"要点3\"],\"actions\":[{\"priority\":\"P0|P1|P2\",\"title\":\"明确的处理动作\",\"description\":\"具体怎么做以及是否安全/会不会丢数据\",\"actionType\":\"pause|terminate|inspect|tip\",\"targetFamilyId\":\"对应 apps[].id 或 null\",\"targetPid\":null}]}\
+其中 actionType 说明：仅对非受保护的第三方/脚本任务使用 pause（温和暂停）或 terminate（结束指定子进程 PID）；仅想定位查看时用 inspect；对于系统内置服务（如 accountsd/contactsd 建议安全重启或在系统设置排查）或手动操作，一律使用 tip，不要误导用户强杀系统核心进程。"
         };
 
         match call_chat_completion(
@@ -318,9 +336,17 @@ pub async fn ask_followup(
 
     let (redacted_json, _) = redactor::build_redacted_payload(live, diff, focus_app_id);
     let sys_prompt = if language.starts_with("en") {
-        "You are Clime, a real-time macOS/Windows performance assistant. Answer the user's follow-up question concisely and accurately based ONLY on the live telemetry snapshot below. Do not fabricate processes or metrics."
+        "You are Clime, a plain-spoken macOS/Windows performance assistant. Answer strictly based on the live telemetry below—never invent processes or metrics, and never print raw JSON keys like macroScore/critical. \
+When the user asks about a program or asks what to do, structure your short Markdown answer clearly: \
+1) **What it is** (built-in OS service vs user app vs dev script, and what job it does); \
+2) **Can I close or pause it?** (yes / pause only / restart safely — explicitly state whether data will be lost or if the OS restarts it automatically); \
+3) **Concrete next steps** (ordered, easy to execute in under 30 seconds)."
     } else {
-        "你是 Clime（机候）电脑性能与散热监控助手。请严格基于下方实时采集的系统遥测数据，简明准确地回答用户的追问，给出有针对性的判断与可操作建议，不要编造不存在的进程或指标。"
+        "你是 Clime（机候）的电脑性能与散热助手，请严格基于下方实时遥测数据用通俗、精炼的中文 Markdown 回答，不要编造不存在的进程或指标，严禁出现 macroScore、critical 等原始英文字段名。\
+当用户询问某个进程或排查方案时，请按清晰结构直接说明：\
+1. **这个程序是干嘛的**：是大白话说明它属于 macOS/Windows 系统自带服务、第三方软件还是本地脚本，以及它负责什么。\
+2. **能不能安全关闭 / 暂停 / 重启**：直接给明确结论（能直接关 / 建议暂停 / 建议安全重启 / 核心进程切勿强杀），并说清会不会丢数据、关闭后会不会自动拉起。\
+3. **具体操作步骤**：给出 1-3 条简洁、马上能照着做的步骤。"
     };
 
     let mut user_msg = format!("【当前实时系统遥测】\n{redacted_json}\n");

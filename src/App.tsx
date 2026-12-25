@@ -109,6 +109,7 @@ const SentinelAppInner: React.FC<{
   const [uiTheme, setUiTheme] = useState<ThemePreference>(settings.theme);
   const [uiLang, setUiLang] = useState<Language>(settings.language);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [aiFocusAppId, setAiFocusAppId] = useState<string | null>(null);
 
   const resolvedTheme = resolveTheme(uiTheme);
   const isDark = resolvedTheme === "dark";
@@ -130,15 +131,6 @@ const SentinelAppInner: React.FC<{
     const id = setTimeout(() => setToastMsg(null), 3000);
     return () => clearTimeout(id);
   }, [toastMsg]);
-
-  // Automatically run real AI diagnosis when entering the AI Diagnostics tab with no result yet
-  const autoRanAiRef = useRef(false);
-  useEffect(() => {
-    if (detailTab === "ai" && !diagnosis && !aiLoading && !autoRanAiRef.current) {
-      autoRanAiRef.current = true;
-      void onRunDiagnosis({ focusAppId: selectedAppId || null });
-    }
-  }, [detailTab, diagnosis, aiLoading, onRunDiagnosis, selectedAppId]);
 
   const showToast = (m: string) => setToastMsg(m);
 
@@ -551,8 +543,8 @@ const SentinelAppInner: React.FC<{
                   showToast(t.toast.terminated);
                 }}
                 onAskAiAboutApp={async (familyId) => {
+                  setAiFocusAppId(familyId);
                   onChangeDetailTab("ai");
-                  autoRanAiRef.current = true;
                   await onRunDiagnosis({ focusAppId: familyId });
                 }}
                 onRecordUiAction={(act, det) => logClick(act, det)}
@@ -579,8 +571,8 @@ const SentinelAppInner: React.FC<{
                 showToast(t.toast.clearedAllToast(removed));
               }}
               onSendDiffToAi={async (baseId, targetId) => {
+                setAiFocusAppId(null);
                 onChangeDetailTab("ai");
-                autoRanAiRef.current = true;
                 await onRunDiagnosis({ baseId, targetId });
               }}
               onRecordUiAction={(act, det) => logClick(act, det)}
@@ -591,17 +583,25 @@ const SentinelAppInner: React.FC<{
             <AiDiagnosticsView
               settings={settings}
               resolvedTheme={resolvedTheme}
+              telemetry={telemetry}
               diagnosis={diagnosis}
               loading={aiLoading}
-              focusAppId={selectedAppId || null}
-              onRunDiagnosis={() => onRunDiagnosis({ focusAppId: selectedAppId })}
+              focusAppId={aiFocusAppId}
+              onRunDiagnosis={(focusId) => {
+                const target = focusId === undefined ? aiFocusAppId : focusId;
+                setAiFocusAppId(target);
+                return onRunDiagnosis({ focusAppId: target });
+              }}
               onGoSettings={() => onChangeDetailTab("settings")}
               onRecordUiAction={(act, det) => logClick(act, det)}
               onExecuteAction={async (actionType, familyId, pid) => {
                 if (actionType === "pause" && familyId) {
                   await onPauseFamily(familyId);
                   showToast(t.toast.paused);
-                } else if (pid) {
+                } else if (actionType === "resume" && familyId) {
+                  await onResumeFamily(familyId);
+                  showToast(t.toast.resumed);
+                } else if (actionType === "terminate" && pid) {
                   await onTerminatePid(pid);
                   showToast(t.toast.terminated);
                 } else if (familyId) {
