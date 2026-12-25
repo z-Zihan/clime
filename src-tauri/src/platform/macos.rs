@@ -209,12 +209,29 @@ pub fn refresh_sys(sys: &mut System, disks: &mut Disks, components: &mut Compone
 }
 
 // =========================================================================
-// Native AppKit NSWindow Configuration for Multi-Space & Full-Screen Support
+// Native AppKit NSPanel Configuration for Multi-Space, Full-Screen & Rounded Popover
 // =========================================================================
 
 #[link(name = "objc", kind = "dylib")]
+#[link(name = "AppKit", kind = "framework")]
+#[link(name = "QuartzCore", kind = "framework")]
 extern "C" {
+    fn objc_getClass(name: *const libc::c_char) -> *mut libc::c_void;
     fn sel_registerName(name: *const libc::c_char) -> *const libc::c_void;
+    fn objc_allocateClassPair(
+        superclass: *mut libc::c_void,
+        name: *const libc::c_char,
+        extra_bytes: usize,
+    ) -> *mut libc::c_void;
+    fn objc_registerClassPair(cls: *mut libc::c_void);
+    fn class_addMethod(
+        cls: *mut libc::c_void,
+        name: *const libc::c_void,
+        imp: *const libc::c_void,
+        types: *const libc::c_char,
+    ) -> bool;
+    fn class_getInstanceSize(cls: *mut libc::c_void) -> usize;
+    fn object_setClass(obj: *mut libc::c_void, cls: *mut libc::c_void) -> *mut libc::c_void;
 }
 
 #[allow(clashing_extern_declarations)]
@@ -222,50 +239,236 @@ extern "C" {
     fn objc_msgSend();
 }
 
-/// Configure the menu-bar `popover` NSWindow so it opens reliably on EVERY macOS Desktop/Space
-/// AND floats cleanly above Full-Screen application Spaces at native popover window level.
+extern "C" fn panel_yes_imp(_self: *mut libc::c_void, _cmd: *const libc::c_void) -> bool {
+    true
+}
+
+extern "C" fn panel_no_imp(_self: *mut libc::c_void, _cmd: *const libc::c_void) -> bool {
+    false
+}
+
+/// Safely upgrade a freshly created borderless popover `NSWindow` into a true `NSPanel`
+/// (`ClimePopoverPanel`) with `canBecomeKeyWindow = YES` so macOS WindowServer allows it
+/// to float over ANY Space — including full-screen apps like Feishu, Chrome, or Terminal.
+unsafe fn ensure_panel_class(ns_window: *mut libc::c_void) {
+    let ns_window_cls = objc_getClass(b"NSWindow\0".as_ptr().cast());
+    let ns_panel_cls = objc_getClass(b"NSPanel\0".as_ptr().cast());
+    if ns_window_cls.is_null() || ns_panel_cls.is_null() {
+        return;
+    }
+    // Safety invariant: NSPanel must have identical ivar storage size to NSWindow
+    if class_getInstanceSize(ns_window_cls) != class_getInstanceSize(ns_panel_cls) {
+        return;
+    }
+
+    let cls = objc_allocateClassPair(ns_panel_cls, b"ClimePopoverPanel\0".as_ptr().cast(), 0);
+    if !cls.is_null() {
+        let sel_key = sel_registerName(b"canBecomeKeyWindow\0".as_ptr().cast());
+        let sel_main = sel_registerName(b"canBecomeMainWindow\0".as_ptr().cast());
+        let yes_fn: extern "C" fn(*mut libc::c_void, *const libc::c_void) -> bool = panel_yes_imp;
+        let no_fn: extern "C" fn(*mut libc::c_void, *const libc::c_void) -> bool = panel_no_imp;
+        class_addMethod(
+            cls,
+            sel_key,
+            yes_fn as *const libc::c_void,
+            b"B@:\0".as_ptr().cast(),
+        );
+        class_addMethod(
+            cls,
+            sel_main,
+            no_fn as *const libc::c_void,
+            b"B@:\0".as_ptr().cast(),
+        );
+        objc_registerClassPair(cls);
+        object_setClass(ns_window, cls);
+    }
+}
+
+unsafe fn apply_continuous_rounded_corners(view: *mut libc::c_void, radius: f64) {
+    if view.is_null() {
+        return;
+    }
+    type MsgVoid = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void);
+    type MsgBool = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, bool);
+    type MsgPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> *mut libc::c_void;
+    type MsgSetPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, *mut libc::c_void);
+
+    let send_void: MsgVoid = std::mem::transmute(objc_msgSend as *const ());
+    let send_bool: MsgBool = std::mem::transmute(objc_msgSend as *const ());
+    let ret_ptr: MsgPtr = std::mem::transmute(objc_msgSend as *const ());
+    let send_ptr: MsgSetPtr = std::mem::transmute(objc_msgSend as *const ());
+
+    let sel_wants = sel_registerName(b"setWantsLayer:\0".as_ptr().cast());
+    let sel_layer = sel_registerName(b"layer\0".as_ptr().cast());
+    send_bool(view, sel_wants, true);
+    let layer = ret_ptr(view, sel_layer);
+    if layer.is_null() {
+        return;
+    }
+
+    type MsgF64 = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, f64);
+    let send_f64: MsgF64 = std::mem::transmute(objc_msgSend as *const ());
+    let sel_radius = sel_registerName(b"setCornerRadius:\0".as_ptr().cast());
+    let sel_masks = sel_registerName(b"setMasksToBounds:\0".as_ptr().cast());
+    let sel_curve = sel_registerName(b"setCornerCurve:\0".as_ptr().cast());
+    let sel_responds = sel_registerName(b"respondsToSelector:\0".as_ptr().cast());
+
+    send_f64(layer, sel_radius, radius);
+    send_bool(layer, sel_masks, true);
+
+    // Apply Apple's continuous squircle curve on macOS 10.15+ (kCACornerCurveContinuous)
+    let sel_responds_arg = sel_registerName(b"respondsToSelector:\0".as_ptr().cast());
+    let sel_cont_curve = sel_registerName(b"cornerCurve\0".as_ptr().cast());
+    if ret_ptr(layer, sel_responds_arg) as usize != 0 {
+        if let Some(cf_str) = create_nsstring("continuous") {
+            send_ptr(layer, sel_curve, cf_str);
+            release_cf(cf_str);
+        }
+    }
+    let _ = (sel_responds, sel_cont_curve);
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFStringCreateWithCString(
+        alloc: *const libc::c_void,
+        c_str: *const libc::c_char,
+        encoding: u32,
+    ) -> *mut libc::c_void;
+    fn CFRelease(cf: *const libc::c_void);
+}
+
+unsafe fn create_nsstring(s: &str) -> Option<*mut libc::c_void> {
+    let cstr = std::ffi::CString::new(s).ok()?;
+    // kCFStringEncodingUTF8 = 0x08000100
+    let ptr = CFStringCreateWithCString(std::ptr::null(), cstr.as_ptr(), 0x0800_0100);
+    if ptr.is_null() {
+        None
+    } else {
+        Some(ptr)
+    }
+}
+
+unsafe fn release_cf(cf: *const libc::c_void) {
+    if !cf.is_null() {
+        CFRelease(cf);
+    }
+}
+
+/// Configure the menu-bar `popover` as a true non-activating rounded `NSPanel` so it:
+/// 1. Appears cleanly over EVERY macOS Desktop Space and Full-Screen App Space (Feishu/Chrome/etc.)
+/// 2. Has true transparent `[NSColor clearColor]` outside 16px continuous squircle corners (zero white square corners!)
+/// 3. Never steals app focus or triggers Space switching.
 pub fn configure_popover_window(ns_window: *mut libc::c_void) {
     if ns_window.is_null() {
         return;
     }
-    // Verified against AppKit/NSWindow.h & CoreGraphics/CGWindowLevel.h:
+    // NSWindowStyleMaskBorderless (0) | NSWindowStyleMaskNonactivatingPanel (1<<7) = 128
+    const STYLE_MASK: usize = 1 << 7;
     // CanJoinAllSpaces (1<<0) | Stationary (1<<4) | IgnoresCycle (1<<6) | FullScreenAuxiliary (1<<8) = 337
     const COLLECTION_BEHAVIOR: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
-    // NSPopUpMenuWindowLevel = 101 (renders above full-screen & floating windows like Control Center / CC Switch)
+    // NSPopUpMenuWindowLevel = 101
     const POPUP_MENU_LEVEL: isize = 101;
+    // NSWindowAnimationBehaviorNone = 2
+    const ANIMATION_NONE: usize = 2;
+    const CORNER_RADIUS: f64 = 16.0;
 
     unsafe {
         type MsgUsize = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, usize);
         type MsgIsize = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, isize);
         type MsgBool = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, bool);
-        type MsgPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, *mut libc::c_void);
-
-        let sel_behavior = sel_registerName(b"setCollectionBehavior:\0".as_ptr().cast());
-        let sel_level = sel_registerName(b"setLevel:\0".as_ptr().cast());
-        let sel_hides = sel_registerName(b"setHidesOnDeactivate:\0".as_ptr().cast());
-        let sel_can_hide = sel_registerName(b"setCanHide:\0".as_ptr().cast());
-        let sel_shadow = sel_registerName(b"setHasShadow:\0".as_ptr().cast());
-        let sel_bg = sel_registerName(b"setBackgroundColor:\0".as_ptr().cast());
-        let sel_opaque = sel_registerName(b"setOpaque:\0".as_ptr().cast());
+        type MsgVoid = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void);
+        type MsgRetPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> *mut libc::c_void;
+        type MsgSetPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, *mut libc::c_void);
 
         let send_usize: MsgUsize = std::mem::transmute(objc_msgSend as *const ());
         let send_isize: MsgIsize = std::mem::transmute(objc_msgSend as *const ());
         let send_bool: MsgBool = std::mem::transmute(objc_msgSend as *const ());
-        let send_ptr: MsgPtr = std::mem::transmute(objc_msgSend as *const ());
+        let send_void: MsgVoid = std::mem::transmute(objc_msgSend as *const ());
+        let ret_ptr: MsgRetPtr = std::mem::transmute(objc_msgSend as *const ());
+        let send_ptr: MsgSetPtr = std::mem::transmute(objc_msgSend as *const ());
 
+        ensure_panel_class(ns_window);
+
+        let sel_style = sel_registerName(b"setStyleMask:\0".as_ptr().cast());
+        let sel_floating = sel_registerName(b"setFloatingPanel:\0".as_ptr().cast());
+        let sel_key_needed = sel_registerName(b"setBecomesKeyOnlyIfNeeded:\0".as_ptr().cast());
+        let sel_behavior = sel_registerName(b"setCollectionBehavior:\0".as_ptr().cast());
+        let sel_level = sel_registerName(b"setLevel:\0".as_ptr().cast());
+        let sel_anim = sel_registerName(b"setAnimationBehavior:\0".as_ptr().cast());
+        let sel_hides = sel_registerName(b"setHidesOnDeactivate:\0".as_ptr().cast());
+        let sel_can_hide = sel_registerName(b"setCanHide:\0".as_ptr().cast());
+        let sel_opaque = sel_registerName(b"setOpaque:\0".as_ptr().cast());
+        let sel_bg = sel_registerName(b"setBackgroundColor:\0".as_ptr().cast());
+        let sel_shadow = sel_registerName(b"setHasShadow:\0".as_ptr().cast());
+        let sel_inval_shadow = sel_registerName(b"invalidateShadow\0".as_ptr().cast());
+        let sel_content_view = sel_registerName(b"contentView\0".as_ptr().cast());
+        let sel_subviews = sel_registerName(b"subviews\0".as_ptr().cast());
+        let sel_count = sel_registerName(b"count\0".as_ptr().cast());
+        let sel_obj_at = sel_registerName(b"objectAtIndex:\0".as_ptr().cast());
+
+        send_usize(ns_window, sel_style, STYLE_MASK);
+        send_bool(ns_window, sel_floating, true);
+        send_bool(ns_window, sel_key_needed, false);
         send_usize(ns_window, sel_behavior, COLLECTION_BEHAVIOR);
         send_isize(ns_window, sel_level, POPUP_MENU_LEVEL);
+        send_usize(ns_window, sel_anim, ANIMATION_NONE);
         send_bool(ns_window, sel_hides, false);
         send_bool(ns_window, sel_can_hide, false);
         send_bool(ns_window, sel_opaque, false);
-        send_ptr(ns_window, sel_bg, std::ptr::null_mut());
+
+        // IMPORTANT: Use `[NSColor clearColor]`, NEVER `nil`, so corners outside the 16px radius stay 100% transparent!
+        let ns_color_cls = objc_getClass(b"NSColor\0".as_ptr().cast());
+        if !ns_color_cls.is_null() {
+            let sel_clear = sel_registerName(b"clearColor\0".as_ptr().cast());
+            let clear_color = ret_ptr(ns_color_cls, sel_clear);
+            if !clear_color.is_null() {
+                send_ptr(ns_window, sel_bg, clear_color);
+            }
+        }
+
+        // Clip contentView AND WKWebView subviews cleanly to continuous 16px squircle corners
+        let content_view = ret_ptr(ns_window, sel_content_view);
+        if !content_view.is_null() {
+            apply_continuous_rounded_corners(content_view, CORNER_RADIUS);
+            let subs = ret_ptr(content_view, sel_subviews);
+            if !subs.is_null() {
+                let count = ret_ptr(subs, sel_count) as usize;
+                let send_usize_ret: MsgRetUsizePtr = std::mem::transmute(objc_msgSend as *const ());
+                for i in 0..count.min(16) {
+                    let child = send_usize_ret(subs, sel_obj_at, i);
+                    apply_continuous_rounded_corners(child, CORNER_RADIUS);
+                }
+            }
+        }
+
         send_bool(ns_window, sel_shadow, false);
         send_bool(ns_window, sel_shadow, true);
+        send_void(ns_window, sel_inval_shadow);
     }
 }
 
-/// Present the popover NSWindow reliably on the active Space (including Full-Screen app Spaces)
-/// without triggering macOS Space switching or failed cross-app activation.
+#[allow(non_camel_case_types, clashing_extern_declarations)]
+type MsgRetUsizePtr = unsafe extern "C" fn(
+    *mut libc::c_void,
+    *const libc::c_void,
+    usize,
+) -> *mut libc::c_void;
+
+pub fn invalidate_popover_shadow(ns_window: *mut libc::c_void) {
+    if ns_window.is_null() {
+        return;
+    }
+    unsafe {
+        type MsgVoid = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void);
+        let sel_inval_shadow = sel_registerName(b"invalidateShadow\0".as_ptr().cast());
+        let send_void: MsgVoid = std::mem::transmute(objc_msgSend as *const ());
+        send_void(ns_window, sel_inval_shadow);
+    }
+}
+
+/// Present the `NSPanel` popover reliably on ANY Space (Desktop 1..N or Full-Screen App Spaces)
+/// without bouncing back to Desktop 1 or triggering failed cross-app activation.
 pub fn present_popover_window(ns_window: *mut libc::c_void) {
     if ns_window.is_null() {
         return;
@@ -275,14 +478,16 @@ pub fn present_popover_window(ns_window: *mut libc::c_void) {
         type MsgPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, *mut libc::c_void);
         type MsgVoid = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void);
 
-        let sel_make_key = sel_registerName(b"makeKeyAndOrderFront:\0".as_ptr().cast());
         let sel_order_front = sel_registerName(b"orderFrontRegardless\0".as_ptr().cast());
+        let sel_make_key = sel_registerName(b"makeKeyAndOrderFront:\0".as_ptr().cast());
+        let sel_inval_shadow = sel_registerName(b"invalidateShadow\0".as_ptr().cast());
 
-        let send_ptr: MsgPtr = std::mem::transmute(objc_msgSend as *const ());
         let send_void: MsgVoid = std::mem::transmute(objc_msgSend as *const ());
+        let send_ptr: MsgPtr = std::mem::transmute(objc_msgSend as *const ());
 
-        send_ptr(ns_window, sel_make_key, std::ptr::null_mut());
         send_void(ns_window, sel_order_front);
+        send_ptr(ns_window, sel_make_key, std::ptr::null_mut());
+        send_void(ns_window, sel_inval_shadow);
     }
 }
 

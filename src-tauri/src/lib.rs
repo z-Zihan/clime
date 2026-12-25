@@ -9,7 +9,9 @@ use crate::models::{
     ActionOutcome, AiDiagnosisResponse, AppSettings, MacroTelemetry, ResourceSnapshot,
     SaveSettingsInput, SnapshotDiff, SnapshotStats,
 };
-use crate::platform::{configure_macos_main, configure_macos_popover};
+use crate::platform::{
+    configure_macos_main, configure_macos_popover, invalidate_macos_popover_shadow,
+};
 use crate::state::HubState;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -88,7 +90,7 @@ fn position_popover_under_tray(
     let win_logical: tauri::LogicalSize<f64> = win
         .outer_size()
         .map(|s| s.to_logical(scale))
-        .unwrap_or(tauri::LogicalSize::new(360.0, 318.0));
+        .unwrap_or(tauri::LogicalSize::new(360.0, 284.0));
 
     #[cfg(target_os = "macos")]
     let menubar_height = 24.0_f64;
@@ -247,6 +249,26 @@ fn open_detail_window(
 fn hide_popover(app: tauri::AppHandle) {
     if let Some(pop) = app.get_webview_window("popover") {
         let _ = pop.hide();
+    }
+}
+
+#[tauri::command]
+fn resize_popover(
+    app: tauri::AppHandle,
+    anchor: State<'_, SavedTrayAnchor>,
+    height: f64,
+) {
+    let clamped_h = height.clamp(240.0, 420.0).ceil();
+    if let Some(pop) = app.get_webview_window("popover") {
+        let _ = pop.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            360.0, clamped_h,
+        )));
+        if let Some(saved) = *anchor.0.lock().unwrap() {
+            if pop.is_visible().unwrap_or(false) {
+                position_popover_under_tray(&pop, saved.rect, saved.click_pos);
+            }
+        }
+        invalidate_macos_popover_shadow(&pop);
     }
 }
 
@@ -463,6 +485,7 @@ pub fn run() {
             terminate_process_pid,
             open_detail_window,
             hide_popover,
+            resize_popover,
             collapse_to_menubar,
         ])
         .run(tauri::generate_context!())

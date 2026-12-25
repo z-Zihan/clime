@@ -140,3 +140,13 @@ pub fn configure_macos_main(win: &tauri::WebviewWindow) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn configure_macos_main(_win: &tauri::WebviewWindow) {}
+
+#[cfg(target_os = "macos")]
+pub fn invalidate_macos_popover_shadow(win: &tauri::WebviewWindow) {
+    if let Ok(ptr) = win.ns_window() {
+        macos::invalidate_popover_shadow(ptr);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn invalidate_macos_popover_shadow(_win: &tauri::WebviewWindow) {}

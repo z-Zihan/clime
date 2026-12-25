@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { api } from "../api/bridge";
 import type {
   AppFamily,
@@ -55,6 +55,7 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
   const { t, lang } = useI18n();
   const top3: AppFamily[] = telemetry.apps.slice(0, 3);
   const scCol = severityColor(telemetry.macroScore);
+  const frameRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!nativeMode) return;
@@ -67,6 +68,31 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [nativeMode]);
 
+  useEffect(() => {
+    if (!nativeMode || !frameRef.current) return;
+    let lastHeight = 0;
+    let rafId = 0;
+    const syncHeight = () => {
+      const el = frameRef.current;
+      if (!el) return;
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 120 && Math.abs(h - lastHeight) >= 1) {
+        lastHeight = h;
+        void api.resizePopover(h);
+      }
+    };
+    syncHeight();
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncHeight);
+    });
+    ro.observe(frameRef.current);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [nativeMode, telemetry.apps.length, lang]);
+
   const cadenceLabel =
     settings.autoSnapshotMinutes >= 60
       ? `${settings.autoSnapshotMinutes / 60}${t.snapshots.hour}`
@@ -74,11 +100,12 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
 
   return (
     <section
+      ref={frameRef}
       className="popover-frame"
       style={
         nativeMode
           ? undefined
-          : { maxWidth: 360, margin: "0 auto", borderRadius: 14, boxShadow: "var(--shadow-win)" }
+          : { maxWidth: 360, margin: "0 auto", borderRadius: 16, boxShadow: "var(--shadow-win)" }
       }
       data-testid="minimal-popover"
     >
@@ -157,13 +184,22 @@ export const MinimalPopover: React.FC<MinimalPopoverProps> = ({
             <div
               key={app.id}
               className="ro-app-card"
-              style={{ borderLeftColor: col, padding: "7px 9px" }}
               onClick={() => onOpenDetail("macro", app.id)}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => e.key === "Enter" && onOpenDetail("macro", app.id)}
               data-testid={`minimal-top-app-${idx}`}
             >
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 3,
+                  height: 24,
+                  borderRadius: 99,
+                  background: col,
+                  flexShrink: 0,
+                }}
+              />
               <div style={{ position: "relative", flexShrink: 0 }}>
                 <AppKindIcon kind={app.iconKind} size={28} />
                 <span
