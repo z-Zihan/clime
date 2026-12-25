@@ -132,14 +132,12 @@ pub fn configure_macos_popover(win: &tauri::WebviewWindow) {
 pub fn configure_macos_popover(_win: &tauri::WebviewWindow) {}
 
 #[cfg(target_os = "macos")]
-pub fn configure_macos_main(win: &tauri::WebviewWindow) {
-    if let Ok(ptr) = win.ns_window() {
-        macos::configure_main_window(ptr);
-    }
+pub fn activate_macos_app() {
+    macos::activate_app();
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn configure_macos_main(_win: &tauri::WebviewWindow) {}
+pub fn activate_macos_app() {}
 
 #[cfg(target_os = "macos")]
 pub fn invalidate_macos_popover_shadow(win: &tauri::WebviewWindow) {

@@ -126,6 +126,27 @@ pub struct SnapshotStats {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AppLogEntry {
+    pub id: String,
+    pub created_at_ms: i64,
+    pub level: String,    // "info" | "action" | "warn" | "error"
+    pub category: String, // "ui_click" | "tray" | "process" | "snapshot" | "ai" | "settings" | "system"
+    pub message: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogStats {
+    pub total_count: usize,
+    pub error_count: usize,
+    pub warn_count: usize,
+    pub total_bytes: u64,
+    pub oldest_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub provider: String, // "deepseek" | "glm" | "openai" | "ollama" | "custom"
     pub base_url: String,
@@ -134,9 +155,15 @@ pub struct AppSettings {
     pub auto_snapshot_minutes: u32, // 5 | 15 | 30 | 60
     pub auto_capture_spikes: bool,
     pub max_retention_days: u32, // 3 | 7 | 15 | 30
+    #[serde(default = "default_log_retention_days")]
+    pub log_max_retention_days: u32, // 3 | 7 | 15 | 30
     pub marathon_threshold_mins: u32,
     pub theme: String,   // "system" | "dark" | "light"
     pub language: String, // "zh-CN" | "en-US"
+}
+
+fn default_log_retention_days() -> u32 {
+    7
 }
 
 impl Default for AppSettings {
@@ -149,6 +176,7 @@ impl Default for AppSettings {
             auto_snapshot_minutes: 15,
             auto_capture_spikes: true,
             max_retention_days: 15,
+            log_max_retention_days: default_log_retention_days(),
             marathon_threshold_mins: 10,
             theme: "system".into(),
             language: "zh-CN".into(),
@@ -166,6 +194,8 @@ pub struct SaveSettingsInput {
     pub auto_snapshot_minutes: u32,
     pub auto_capture_spikes: bool,
     pub max_retention_days: u32,
+    #[serde(default = "default_log_retention_days")]
+    pub log_max_retention_days: u32,
     pub marathon_threshold_mins: u32,
     pub theme: String,
     pub language: String,
@@ -187,11 +217,23 @@ pub struct AiActionSuggestion {
 pub struct AiDiagnosisResponse {
     pub model_used: String,
     pub used_offline_fallback: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<String>,
     pub summary: String,
     pub breakdown: Vec<String>,
     pub actions: Vec<AiActionSuggestion>,
     pub redacted_payload_preview: String,
     pub estimated_tokens: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatReply {
+    pub ok: bool,
+    pub model_used: String,
+    pub reply: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

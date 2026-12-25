@@ -293,7 +293,6 @@ unsafe fn apply_continuous_rounded_corners(view: *mut libc::c_void, radius: f64)
     type MsgPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> *mut libc::c_void;
     type MsgSetPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, *mut libc::c_void);
 
-    let send_void: MsgVoid = std::mem::transmute(objc_msgSend as *const ());
     let send_bool: MsgBool = std::mem::transmute(objc_msgSend as *const ());
     let ret_ptr: MsgPtr = std::mem::transmute(objc_msgSend as *const ());
     let send_ptr: MsgSetPtr = std::mem::transmute(objc_msgSend as *const ());
@@ -491,19 +490,23 @@ pub fn present_popover_window(ns_window: *mut libc::c_void) {
     }
 }
 
-/// Configure the main Detail Cockpit NSWindow so opening it from any Space brings it onto
-/// the currently active desktop instead of bouncing the user back to Desktop 1.
-pub fn configure_main_window(ns_window: *mut libc::c_void) {
-    if ns_window.is_null() {
-        return;
-    }
-    // MoveToActiveSpace (1<<1) | FullScreenAuxiliary (1<<8) = 258
-    const COLLECTION_BEHAVIOR: usize = (1 << 1) | (1 << 8);
-
+/// Bring Clime to the foreground as a regular desktop application when opening Detail Mode.
+pub fn activate_app() {
     unsafe {
-        type MsgUsize = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, usize);
-        let sel_behavior = sel_registerName(b"setCollectionBehavior:\0".as_ptr().cast());
-        let send_usize: MsgUsize = std::mem::transmute(objc_msgSend as *const ());
-        send_usize(ns_window, sel_behavior, COLLECTION_BEHAVIOR);
+        type MsgRetPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> *mut libc::c_void;
+        type MsgBoolPtr = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, bool);
+        let ret_ptr: MsgRetPtr = std::mem::transmute(objc_msgSend as *const ());
+        let send_bool: MsgBoolPtr = std::mem::transmute(objc_msgSend as *const ());
+
+        let ns_app_cls = objc_getClass(b"NSApplication\0".as_ptr().cast());
+        if ns_app_cls.is_null() {
+            return;
+        }
+        let sel_shared = sel_registerName(b"sharedApplication\0".as_ptr().cast());
+        let sel_activate = sel_registerName(b"activateIgnoringOtherApps:\0".as_ptr().cast());
+        let app = ret_ptr(ns_app_cls, sel_shared);
+        if !app.is_null() {
+            send_bool(app, sel_activate, true);
+        }
     }
 }

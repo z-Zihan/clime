@@ -1,7 +1,10 @@
 import type {
   ActionOutcome,
   AiDiagnosisResponse,
+  AppLogEntry,
   AppSettings,
+  LogLevel,
+  LogStats,
   MacroTelemetry,
   ResourceSnapshot,
   SaveSettingsInput,
@@ -22,12 +25,47 @@ let mockSettings: AppSettings = {
   autoSnapshotMinutes: 15,
   autoCaptureSpikes: true,
   maxRetentionDays: 15,
+  logMaxRetentionDays: 7,
   marathonThresholdMins: 10,
   theme: "dark",
   language: "zh-CN",
 };
 
 const now = Date.now();
+let mockLogs: AppLogEntry[] = [
+  {
+    id: "log-1",
+    createdAtMs: now - 15_000,
+    level: "info",
+    category: "system",
+    message: "Clime started on macos/arm64 (snap_retention=15d, log_retention=7d)",
+    detail: null,
+  },
+  {
+    id: "log-2",
+    createdAtMs: now - 8_000,
+    level: "action",
+    category: "tray",
+    message: "Tray click -> opened Menu Bar popover",
+    detail: null,
+  },
+  {
+    id: "log-err-1",
+    createdAtMs: now - 4 * 86_400_000,
+    level: "warn",
+    category: "ai",
+    message: "AI diagnosis used offline fallback (no API key configured)",
+    detail: "model=deepseek-reasoner",
+  },
+  {
+    id: "log-old-1",
+    createdAtMs: now - 11 * 86_400_000,
+    level: "error",
+    category: "process",
+    message: "Terminate PID 48210 denied (operation not permitted)",
+    detail: null,
+  },
+];
 let mockSnapshots: ResourceSnapshot[] = [
   {
     id: "snap-1",
@@ -324,6 +362,7 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
   return invoke<T>(cmd, args);
 }
 
+let mockLogSeq = 100;
 let mockOpenDetailHandler: ((tab: string, appId?: string | null) => void) | null = null;
 
 export const api = {
@@ -361,6 +400,85 @@ export const api = {
     }
   },
 
+  async recordUiLog(
+    level: LogLevel,
+    category: string,
+    message: string,
+    detail?: string | null
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      try {
+        await tauriInvoke("record_ui_log", {
+          level,
+          category,
+          message,
+          detail: detail ?? null,
+        });
+      } catch {
+        // Never recurse on logging failures
+      }
+      return;
+    }
+    mockLogs.unshift({
+      id: `log-${++mockLogSeq}`,
+      createdAtMs: Date.now(),
+      level,
+      category,
+      message,
+      detail: detail ?? null,
+    });
+    mockLogs = mockLogs.slice(0, 500);
+  },
+
+  async listAppLogs(limit = 200, levelFilter?: string | null): Promise<AppLogEntry[]> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("list_app_logs", { limit, levelFilter: levelFilter ?? null });
+    }
+    const filtered = !levelFilter
+      ? mockLogs
+      : levelFilter === "issues"
+        ? mockLogs.filter((l) => l.level === "warn" || l.level === "error")
+        : mockLogs.filter((l) => l.level === levelFilter);
+    return filtered.slice(0, limit);
+  },
+
+  async getLogStats(): Promise<LogStats> {
+    if (isTauriRuntime()) return tauriInvoke("get_log_stats");
+    return {
+      totalCount: mockLogs.length,
+      errorCount: mockLogs.filter((l) => l.level === "error").length,
+      warnCount: mockLogs.filter((l) => l.level === "warn").length,
+      totalBytes: mockLogs.reduce((s, l) => s + l.message.length + (l.detail?.length ?? 0) + 96, 0),
+      oldestMs: mockLogs.length ? mockLogs[mockLogs.length - 1].createdAtMs : null,
+    };
+  },
+
+  async cleanupLogsOlderThan(days: number): Promise<number> {
+    if (isTauriRuntime()) return tauriInvoke("cleanup_logs_older_than", { days });
+    const cutoff = Date.now() - days * 86_400_000;
+    const before = mockLogs.length;
+    mockLogs = mockLogs.filter((l) => l.createdAtMs >= cutoff);
+    const removed = before - mockLogs.length;
+    if (removed > 0) {
+      mockLogs.unshift({
+        id: `log-${++mockLogSeq}`,
+        createdAtMs: Date.now(),
+        level: "action",
+        category: "system",
+        message: `Cleaned ${removed} log entry(s) older than ${days} day(s)`,
+        detail: null,
+      });
+    }
+    return removed;
+  },
+
+  async clearAllLogs(): Promise<number> {
+    if (isTauriRuntime()) return tauriInvoke("clear_all_logs");
+    const count = mockLogs.length;
+    mockLogs = [];
+    return count;
+  },
+
   async getLiveTelemetry(): Promise<MacroTelemetry> {
     if (isTauriRuntime()) return tauriInvoke("get_live_telemetry");
     return { ...mockLive };
@@ -381,13 +499,16 @@ export const api = {
       autoSnapshotMinutes: input.autoSnapshotMinutes,
       autoCaptureSpikes: input.autoCaptureSpikes,
       maxRetentionDays: input.maxRetentionDays,
+      logMaxRetentionDays: input.logMaxRetentionDays ?? mockSettings.logMaxRetentionDays,
       marathonThresholdMins: input.marathonThresholdMins,
       theme: input.theme,
       language: input.language,
     };
-    // Enforce retention automatically when maxRetentionDays changes
-    const cutoff = Date.now() - mockSettings.maxRetentionDays * 86_400_000;
-    mockSnapshots = mockSnapshots.filter((s) => s.createdAtMs >= cutoff);
+    // Enforce retention automatically when maxRetentionDays / logMaxRetentionDays change
+    const snapCutoff = Date.now() - mockSettings.maxRetentionDays * 86_400_000;
+    mockSnapshots = mockSnapshots.filter((s) => s.createdAtMs >= snapCutoff);
+    const logCutoff = Date.now() - mockSettings.logMaxRetentionDays * 86_400_000;
+    mockLogs = mockLogs.filter((l) => l.createdAtMs >= logCutoff);
     return { ...mockSettings };
   },
 
@@ -536,6 +657,42 @@ export const api = {
       ],
       redactedPayloadPreview: payload,
       estimatedTokens: Math.max(210, Math.round(payload.length / 4)),
+      errorDetail: null,
+    };
+  },
+
+  async askAiFollowup(params: {
+    question: string;
+    baseSnapshotId?: string | null;
+    targetSnapshotId?: string | null;
+    focusAppId?: string | null;
+    priorSummary?: string | null;
+  }): Promise<{ ok: boolean; modelUsed: string; reply: string; errorDetail: string | null }> {
+    if (isTauriRuntime()) {
+      return tauriInvoke("ask_ai_followup_cmd", {
+        question: params.question,
+        baseSnapshotId: params.baseSnapshotId ?? null,
+        targetSnapshotId: params.targetSnapshotId ?? null,
+        focusAppId: params.focusAppId ?? null,
+        priorSummary: params.priorSummary ?? null,
+      });
+    }
+    const top = mockLive.apps[0];
+    return {
+      ok: true,
+      modelUsed: mockSettings.model,
+      reply: mockSettings.language === "en-US"
+        ? `Based on live telemetry (pressure ${mockLive.macroScore}/100, top: ${top?.name ?? "none"}), ${params.question} -> pausing preserves state safely.`
+        : `结合当前实测数据（综合压力 ${mockLive.macroScore}/100，最高占用为 ${top?.name ?? "无"}），针对「${params.question}」：当前资源可控，可按需暂停或持续观察。`,
+      errorDetail: null,
+    };
+  },
+
+  async testAiConnection(): Promise<ActionOutcome> {
+    if (isTauriRuntime()) return tauriInvoke("test_ai_connection_cmd");
+    return {
+      ok: Boolean(mockSettings.baseUrl.trim() && mockSettings.model.trim()),
+      message: `Connected to ${mockSettings.model} (124ms)`,
     };
   },
 
@@ -579,10 +736,45 @@ export const api = {
       autoSnapshotMinutes: 15,
       autoCaptureSpikes: true,
       maxRetentionDays: 15,
+      logMaxRetentionDays: 7,
       marathonThresholdMins: 10,
       theme: "dark",
       language: "zh-CN",
     };
+    mockLogs = [
+      {
+        id: "log-1",
+        createdAtMs: now - 15_000,
+        level: "info",
+        category: "system",
+        message: "Clime started on macos/arm64 (snap_retention=15d, log_retention=7d)",
+        detail: null,
+      },
+      {
+        id: "log-2",
+        createdAtMs: now - 8_000,
+        level: "action",
+        category: "tray",
+        message: "Tray click -> opened Menu Bar popover",
+        detail: null,
+      },
+      {
+        id: "log-err-1",
+        createdAtMs: now - 4 * 86_400_000,
+        level: "warn",
+        category: "ai",
+        message: "AI diagnosis used offline fallback (no API key configured)",
+        detail: "model=deepseek-reasoner",
+      },
+      {
+        id: "log-old-1",
+        createdAtMs: now - 11 * 86_400_000,
+        level: "error",
+        category: "process",
+        message: "Terminate PID 48210 denied (operation not permitted)",
+        detail: null,
+      },
+    ];
     mockLive = createMockTelemetry();
     mockSnapshots = [
       {

@@ -35,9 +35,14 @@
         "title": "Clime",
         "width": 1180,
         "height": 800,
-        "minWidth": 940,
-        "minHeight": 640,
+        "minWidth": 720,
+        "minHeight": 520,
         "resizable": true,
+        "maximizable": true,
+        "minimizable": true,
+        "closable": true,
+        "decorations": true,
+        "skipTaskbar": false,
         "visible": true,
         "url": "index.html?window=main"
       }

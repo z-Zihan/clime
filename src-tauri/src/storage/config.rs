@@ -37,6 +37,7 @@ pub fn save_settings(
         auto_snapshot_minutes: input.auto_snapshot_minutes.clamp(1, 1440),
         auto_capture_spikes: input.auto_capture_spikes,
         max_retention_days: input.max_retention_days.clamp(1, 365),
+        log_max_retention_days: input.log_max_retention_days.clamp(1, 365),
         marathon_threshold_mins: input.marathon_threshold_mins.clamp(2, 120),
         theme: input.theme,
         language: input.language,
@@ -47,11 +48,19 @@ pub fn save_settings(
     Ok(settings)
 }
 
+pub fn get_api_key_result() -> Result<Option<String>, String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+        .map_err(|e| format!("OS keyring init error: {e}"))?;
+    match entry.get_password() {
+        Ok(pw) if !pw.trim().is_empty() => Ok(Some(pw)),
+        Ok(_) => Ok(None),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("OS keyring read error: {e}")),
+    }
+}
+
 pub fn get_api_key() -> Option<String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
-        .ok()
-        .and_then(|entry| entry.get_password().ok())
-        .filter(|s| !s.trim().is_empty())
+    get_api_key_result().ok().flatten()
 }
 
 fn has_stored_api_key() -> bool {

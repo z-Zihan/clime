@@ -24,6 +24,7 @@
   --danger-bg: rgba(239, 68, 68, 0.14);
   --danger-border: rgba(239, 68, 68, 0.34);
   --danger-txt: #fca5a5;
+  --disabled-bg: rgba(255, 255, 255, 0.05);
   --ok: #22c55e;
   --ok-soft: rgba(34, 197, 94, 0.16);
   --mem: #a855f7;
@@ -54,6 +55,7 @@
   --danger-bg: rgba(220, 38, 38, 0.08);
   --danger-border: rgba(220, 38, 38, 0.25);
   --danger-txt: #b91c1c;
+  --disabled-bg: #e2e8f0;
   --ok: #16a34a;
   --ok-soft: rgba(22, 163, 74, 0.11);
   --mem: #7c3aed;
@@ -133,12 +135,17 @@ html.native-popover .popover-frame {
   gap: 6px;
   transition: all 0.14s ease;
 }
-.btn:hover:not(:disabled) {
+.btn:not(.ai):not(.hot):not(.ok):not(.danger):hover:not(:disabled) {
   background: var(--surface-hover);
+  border-color: var(--line-hi);
 }
 .btn:disabled {
-  opacity: 0.48;
+  opacity: 1;
+  background: var(--disabled-bg);
+  border-color: var(--line);
+  color: var(--muted);
   cursor: not-allowed;
+  box-shadow: none;
 }
 .btn.hot {
   background: var(--hot-btn-bg);
@@ -146,16 +153,25 @@ html.native-popover .popover-frame {
   color: #fff;
   font-weight: 630;
 }
+.btn.hot:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
 .btn.ai {
   background: var(--ai-btn-bg);
   border-color: transparent;
   color: #fff;
   font-weight: 630;
 }
+.btn.ai:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
 .btn.ok {
   background: var(--ok-soft);
   border-color: rgba(34, 197, 94, 0.38);
   color: var(--ok);
+}
+.btn.ok:hover:not(:disabled) {
+  filter: brightness(0.94);
 }
 .btn.danger {
   background: var(--danger-bg);
@@ -163,7 +179,7 @@ html.native-popover .popover-frame {
   color: var(--danger-txt);
 }
 .btn.danger:hover:not(:disabled) {
-  filter: brightness(0.95);
+  filter: brightness(0.94);
 }
 .btn.sm {
   padding: 4px 9px;

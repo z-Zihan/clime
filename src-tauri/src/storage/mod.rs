@@ -1,6 +1,6 @@
 pub mod config;
 
-use crate::models::{AppFamily, ResourceSnapshot, SnapshotStats};
+use crate::models::{AppFamily, AppLogEntry, LogStats, ResourceSnapshot, SnapshotStats};
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use std::path::Path;
@@ -35,7 +35,17 @@ impl SnapshotStore {
                  payload_json TEXT NOT NULL,
                  approx_bytes INTEGER NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS idx_snapshots_created_at ON snapshots(created_at_ms DESC);",
+             CREATE INDEX IF NOT EXISTS idx_snapshots_created_at ON snapshots(created_at_ms DESC);
+             CREATE TABLE IF NOT EXISTS app_logs (
+                 id TEXT PRIMARY KEY,
+                 created_at_ms INTEGER NOT NULL,
+                 level TEXT NOT NULL,
+                 category TEXT NOT NULL,
+                 message TEXT NOT NULL,
+                 detail TEXT,
+                 approx_bytes INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_app_logs_created_at ON app_logs(created_at_ms DESC);",
         )?;
         Ok(Self { conn })
     }
@@ -51,7 +61,17 @@ impl SnapshotStore {
                  payload_json TEXT NOT NULL,
                  approx_bytes INTEGER NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS idx_snapshots_created_at ON snapshots(created_at_ms DESC);",
+             CREATE INDEX IF NOT EXISTS idx_snapshots_created_at ON snapshots(created_at_ms DESC);
+             CREATE TABLE IF NOT EXISTS app_logs (
+                 id TEXT PRIMARY KEY,
+                 created_at_ms INTEGER NOT NULL,
+                 level TEXT NOT NULL,
+                 category TEXT NOT NULL,
+                 message TEXT NOT NULL,
+                 detail TEXT,
+                 approx_bytes INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_app_logs_created_at ON app_logs(created_at_ms DESC);",
         )?;
         Ok(Self { conn })
     }
@@ -149,6 +169,140 @@ impl SnapshotStore {
             oldest_ms: oldest,
         })
     }
+
+    // =========================================================================
+    // Application Diagnostics & Click/Error Logs (SQLite + Auto-Retention)
+    // =========================================================================
+
+    pub fn insert_log(&self, entry: AppLogEntry) -> Result<AppLogEntry, StorageError> {
+        let approx_bytes = (entry.message.len()
+            + entry.category.len()
+            + entry.level.len()
+            + entry.detail.as_ref().map(|d| d.len()).unwrap_or(0)
+            + 96) as i64;
+        self.conn.execute(
+            "INSERT INTO app_logs (id, created_at_ms, level, category, message, detail, approx_bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                entry.id,
+                entry.created_at_ms,
+                entry.level,
+                entry.category,
+                entry.message,
+                entry.detail,
+                approx_bytes
+            ],
+        )?;
+        // Cap total rows at 3,000 so logs can never bloat storage even at 30-day retention
+        let _ = self.conn.execute(
+            "DELETE FROM app_logs WHERE id NOT IN (
+                SELECT id FROM app_logs ORDER BY created_at_ms DESC LIMIT 3000
+            )",
+            [],
+        );
+        Ok(entry)
+    }
+
+    pub fn list_logs(
+        &self,
+        limit: usize,
+        level_filter: Option<&str>,
+    ) -> Result<Vec<AppLogEntry>, StorageError> {
+        let mut out = Vec::new();
+        if let Some(filter) = level_filter {
+            let mut stmt = if filter == "issues" {
+                self.conn.prepare(
+                    "SELECT id, created_at_ms, level, category, message, detail
+                     FROM app_logs
+                     WHERE level IN ('warn', 'error')
+                     ORDER BY created_at_ms DESC
+                     LIMIT ?1",
+                )?
+            } else {
+                self.conn.prepare(
+                    "SELECT id, created_at_ms, level, category, message, detail
+                     FROM app_logs
+                     WHERE level = ?2
+                     ORDER BY created_at_ms DESC
+                     LIMIT ?1",
+                )?
+            };
+            let mapper = |row: &rusqlite::Row| {
+                Ok(AppLogEntry {
+                    id: row.get(0)?,
+                    created_at_ms: row.get(1)?,
+                    level: row.get(2)?,
+                    category: row.get(3)?,
+                    message: row.get(4)?,
+                    detail: row.get(5)?,
+                })
+            };
+            if filter == "issues" {
+                for item in stmt.query_map(params![limit as i64], mapper)? {
+                    out.push(item?);
+                }
+            } else {
+                for item in stmt.query_map(params![limit as i64, filter], mapper)? {
+                    out.push(item?);
+                }
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, created_at_ms, level, category, message, detail
+                 FROM app_logs
+                 ORDER BY created_at_ms DESC
+                 LIMIT ?1",
+            )?;
+            for item in stmt.query_map(params![limit as i64], |row| {
+                Ok(AppLogEntry {
+                    id: row.get(0)?,
+                    created_at_ms: row.get(1)?,
+                    level: row.get(2)?,
+                    category: row.get(3)?,
+                    message: row.get(4)?,
+                    detail: row.get(5)?,
+                })
+            })? {
+                out.push(item?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn purge_logs_older_than_days(&self, days: u32) -> Result<usize, StorageError> {
+        let clamped_days = days.max(1) as i64;
+        let cutoff_ms = Utc::now().timestamp_millis() - clamped_days * 86_400_000;
+        let deleted = self.conn.execute(
+            "DELETE FROM app_logs WHERE created_at_ms < ?1",
+            params![cutoff_ms],
+        )?;
+        Ok(deleted)
+    }
+
+    pub fn clear_all_logs(&self) -> Result<usize, StorageError> {
+        let deleted = self.conn.execute("DELETE FROM app_logs", [])?;
+        Ok(deleted)
+    }
+
+    pub fn log_stats(&self) -> Result<LogStats, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN level = 'error' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN level = 'warn' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(approx_bytes), 0),
+                    MIN(created_at_ms)
+             FROM app_logs",
+        )?;
+        let (count, err_cnt, warn_cnt, bytes, oldest): (i64, i64, i64, i64, Option<i64>) =
+            stmt.query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        Ok(LogStats {
+            total_count: count.max(0) as usize,
+            error_count: err_cnt.max(0) as usize,
+            warn_count: warn_cnt.max(0) as usize,
+            total_bytes: bytes.max(0) as u64,
+            oldest_ms: oldest,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -212,5 +366,46 @@ mod tests {
         let cleared = store.clear_all().unwrap();
         assert_eq!(cleared, 2);
         assert_eq!(store.stats().unwrap().total_count, 0);
+    }
+
+    #[test]
+    fn test_app_logs_insert_filter_retention_7d_cleanup_and_clear_all() {
+        let store = SnapshotStore::open_in_memory().unwrap();
+        store
+            .insert_log(AppLogEntry {
+                id: "log-old".into(),
+                created_at_ms: Utc::now().timestamp_millis() - 10 * 86_400_000,
+                level: "error".into(),
+                category: "ai".into(),
+                message: "HTTP timeout".into(),
+                detail: Some("DeepSeek request timed out".into()),
+            })
+            .unwrap();
+        store
+            .insert_log(AppLogEntry {
+                id: "log-click".into(),
+                created_at_ms: Utc::now().timestamp_millis() - 60_000,
+                level: "action".into(),
+                category: "ui_click".into(),
+                message: "Clicked Top 1 app in popover".into(),
+                detail: None,
+            })
+            .unwrap();
+
+        let st = store.log_stats().unwrap();
+        assert_eq!(st.total_count, 2);
+        assert_eq!(st.error_count, 1);
+
+        let issues = store.list_logs(50, Some("issues")).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].id, "log-old");
+
+        let removed = store.purge_logs_older_than_days(7).unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(store.log_stats().unwrap().total_count, 1);
+
+        let cleared = store.clear_all_logs().unwrap();
+        assert_eq!(cleared, 1);
+        assert_eq!(store.log_stats().unwrap().total_count, 0);
     }
 }

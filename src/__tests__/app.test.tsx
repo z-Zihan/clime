@@ -78,7 +78,7 @@ describe("Clime UI Core Flows", () => {
     });
   });
 
-  it("switches AI presets (DeepSeek, GLM, OpenAI, Ollama, Custom) in Settings", async () => {
+  it("switches AI presets (DeepSeek, GLM, OpenAI, Ollama, Custom) and manages App Diagnostics Logs", async () => {
     window.history.pushState({}, "", "/?window=main");
     render(<App />);
 
@@ -86,10 +86,20 @@ describe("Clime UI Core Flows", () => {
     fireEvent.click(screen.getByText("模型与设置"));
 
     fireEvent.click(await screen.findByTestId("provider-card-glm"));
-    const urlInputs = screen.getAllByPlaceholderText("https://...") as HTMLInputElement[];
-    expect(urlInputs[0].value).toContain("bigmodel.cn");
+    const urlInput = (await screen.findByTestId("settings-base-url")) as HTMLInputElement;
+    expect(urlInput.value).toContain("bigmodel.cn");
 
     fireEvent.click(screen.getByTestId("provider-card-ollama"));
-    expect(urlInputs[0].value).toContain("127.0.0.1:11434");
+    expect(urlInput.value).toContain("127.0.0.1:11434");
+
+    // App Logs viewer: filter issues, clean > 7d, and two-step clear all
+    expect(await screen.findByTestId("app-logs-panel")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("logs-cleanup-7d-btn"));
+    fireEvent.click(screen.getByTestId("logs-clear-all-btn"));
+    fireEvent.click(await screen.findByTestId("logs-confirm-clear-btn"));
+
+    await waitFor(() => {
+      expect((screen.getByTestId("logs-clear-all-btn") as HTMLButtonElement).disabled).toBe(true);
+    });
   });
 });

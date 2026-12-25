@@ -113,6 +113,25 @@ export interface SnapshotStats {
   oldestMs: number | null;
 }
 
+export type LogLevel = "info" | "action" | "warn" | "error";
+
+export interface AppLogEntry {
+  id: string;
+  createdAtMs: number;
+  level: LogLevel;
+  category: string;
+  message: string;
+  detail: string | null;
+}
+
+export interface LogStats {
+  totalCount: number;
+  errorCount: number;
+  warnCount: number;
+  totalBytes: number;
+  oldestMs: number | null;
+}
+
 export interface AppSettings {
   provider: ProviderId;
   baseUrl: string;
@@ -121,6 +140,7 @@ export interface AppSettings {
   autoSnapshotMinutes: number;
   autoCaptureSpikes: boolean;
   maxRetentionDays: number;
+  logMaxRetentionDays: number;
   marathonThresholdMins: number;
   theme: ThemePreference;
   language: Language;
@@ -134,6 +154,7 @@ export interface SaveSettingsInput {
   autoSnapshotMinutes: number;
   autoCaptureSpikes: boolean;
   maxRetentionDays: number;
+  logMaxRetentionDays: number;
   marathonThresholdMins: number;
   theme: ThemePreference;
   language: Language;

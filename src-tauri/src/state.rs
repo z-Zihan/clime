@@ -1,11 +1,12 @@
 use crate::ai;
+use crate::ai::redactor::redact_sensitive;
 use crate::engine::{diff::diff_snapshots, scorer::score_macro_sample};
 use crate::models::{
-    ActionOutcome, AiDiagnosisResponse, AppSettings, MacroTelemetry, ResourceSnapshot, SaveSettingsInput,
-    SnapshotDiff, SnapshotStats,
+    ActionOutcome, AiChatReply, AiDiagnosisResponse, AppLogEntry, AppSettings, LogStats,
+    MacroTelemetry, ResourceSnapshot, SaveSettingsInput, SnapshotDiff, SnapshotStats,
 };
 use crate::platform;
-use crate::storage::config::{get_api_key, load_settings, save_settings};
+use crate::storage::config::{get_api_key_result, load_settings, save_settings};
 use crate::storage::SnapshotStore;
 use chrono::Utc;
 use std::collections::{HashMap, HashSet};
@@ -36,8 +37,9 @@ impl HubState {
         let store = SnapshotStore::open(&db_path).map_err(|e| e.to_string())?;
         let settings = load_settings(&config_path);
 
-        // Automatically purge expired snapshots on startup based on max_retention_days
+        // Automatically purge expired snapshots & logs on startup based on configured retention
         let _ = store.purge_older_than_days(settings.max_retention_days);
+        let _ = store.purge_logs_older_than_days(settings.log_max_retention_days);
 
         let mut sys = System::new_all();
         let mut disks = Disks::new_with_refreshed_list();
@@ -56,6 +58,23 @@ impl HubState {
         if store.stats().map(|s| s.total_count).unwrap_or(0) == 0 {
             let _ = store.insert(snapshot_from_telemetry(&initial_telemetry, "baseline"));
         }
+
+        let _ = store.insert_log(AppLogEntry {
+            id: Uuid::new_v4().to_string(),
+            created_at_ms: Utc::now().timestamp_millis(),
+            level: "info".into(),
+            category: "system".into(),
+            message: format!(
+                "Clime started on {}/{} (score={}, apps={}, snap_retention={}d, log_retention={}d)",
+                initial_telemetry.capabilities.os,
+                initial_telemetry.capabilities.arch,
+                initial_telemetry.macro_score,
+                initial_telemetry.apps.len(),
+                settings.max_retention_days,
+                settings.log_max_retention_days
+            ),
+            detail: None,
+        });
 
         Ok(Self {
             sys: Mutex::new(sys),
@@ -138,6 +157,7 @@ impl HubState {
             let store = self.store.lock().unwrap();
             let _ = store.insert(snap);
             let _ = store.purge_older_than_days(settings.max_retention_days);
+            let _ = store.purge_logs_older_than_days(settings.log_max_retention_days);
             *self.last_spike_at.lock().unwrap() = Some(Instant::now());
             *self.last_snapshot_at.lock().unwrap() = Some(Instant::now());
         } else if due_scheduled {
@@ -145,8 +165,65 @@ impl HubState {
             let store = self.store.lock().unwrap();
             let _ = store.insert(snap);
             let _ = store.purge_older_than_days(settings.max_retention_days);
+            let _ = store.purge_logs_older_than_days(settings.log_max_retention_days);
             *self.last_snapshot_at.lock().unwrap() = Some(Instant::now());
         }
+    }
+
+    pub fn log_event(
+        &self,
+        level: &str,
+        category: &str,
+        message: impl Into<String>,
+        detail: Option<String>,
+    ) {
+        let clean_level = match level {
+            "info" | "action" | "warn" | "error" => level.to_string(),
+            _ => "info".into(),
+        };
+        let msg = redact_sensitive(&message.into());
+        let clean_detail = detail.map(|d| redact_sensitive(&d));
+        let entry = AppLogEntry {
+            id: Uuid::new_v4().to_string(),
+            created_at_ms: Utc::now().timestamp_millis(),
+            level: clean_level,
+            category: category.to_string(),
+            message: msg,
+            detail: clean_detail,
+        };
+        if let Ok(store) = self.store.lock() {
+            let _ = store.insert_log(entry);
+        }
+    }
+
+    pub fn list_logs(&self, limit: usize, level_filter: Option<String>) -> Vec<AppLogEntry> {
+        self.store
+            .lock()
+            .unwrap()
+            .list_logs(limit.clamp(1, 1000), level_filter.as_deref())
+            .unwrap_or_default()
+    }
+
+    pub fn log_stats(&self) -> LogStats {
+        self.store.lock().unwrap().log_stats().unwrap_or(LogStats {
+            total_count: 0,
+            error_count: 0,
+            warn_count: 0,
+            total_bytes: 0,
+            oldest_ms: None,
+        })
+    }
+
+    pub fn cleanup_logs_older_than(&self, days: u32) -> Result<usize, String> {
+        let store = self.store.lock().unwrap();
+        store
+            .purge_logs_older_than_days(days)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn clear_all_logs(&self) -> Result<usize, String> {
+        let store = self.store.lock().unwrap();
+        store.clear_all_logs().map_err(|e| e.to_string())
     }
 
     pub fn get_latest(&self) -> MacroTelemetry {
@@ -202,13 +279,33 @@ impl HubState {
     }
 
     pub fn update_settings(&self, input: SaveSettingsInput) -> Result<AppSettings, String> {
-        let updated = save_settings(&self.config_path, input)?;
-        // Immediately enforce the newly configured retention window
+        let updated = match save_settings(&self.config_path, input) {
+            Ok(u) => u,
+            Err(e) => {
+                self.log_event("error", "settings", "Failed to save settings", Some(e.clone()));
+                return Err(e);
+            }
+        };
+        // Immediately enforce the newly configured retention windows for both snapshots & logs
         {
             let store = self.store.lock().unwrap();
             let _ = store.purge_older_than_days(updated.max_retention_days);
+            let _ = store.purge_logs_older_than_days(updated.log_max_retention_days);
         }
         *self.settings.lock().unwrap() = updated.clone();
+        self.log_event(
+            "action",
+            "settings",
+            format!(
+                "Settings updated (provider={}, model={}, freq={}m, snap_ret={}d, log_ret={}d)",
+                updated.provider,
+                updated.model,
+                updated.auto_snapshot_minutes,
+                updated.max_retention_days,
+                updated.log_max_retention_days
+            ),
+            None,
+        );
         Ok(updated)
     }
 
@@ -219,7 +316,7 @@ impl HubState {
         focus_app_id: Option<String>,
     ) -> AiDiagnosisResponse {
         let settings = self.get_settings();
-        let key = get_api_key();
+        let key_res = get_api_key_result();
         let live = self.get_latest();
 
         let diff = match (base_snapshot_id, target_snapshot_id) {
@@ -227,25 +324,105 @@ impl HubState {
             _ => None,
         };
 
-        ai::run_diagnosis(
+        let res = ai::run_diagnosis(
             &settings,
-            key,
+            key_res,
             &live,
             diff.as_ref(),
             focus_app_id.as_deref(),
             &settings.language,
         )
-        .await
+        .await;
+
+        self.log_event(
+            if res.used_offline_fallback { "warn" } else { "action" },
+            "ai",
+            format!(
+                "AI diagnosis via {} (tokens={}, fallback={})",
+                res.model_used, res.estimated_tokens, res.used_offline_fallback
+            ),
+            res.error_detail
+                .clone()
+                .or_else(|| focus_app_id.map(|id| format!("focus_app={id}"))),
+        );
+        res
+    }
+
+    pub async fn ask_ai_followup(
+        &self,
+        question: String,
+        base_snapshot_id: Option<String>,
+        target_snapshot_id: Option<String>,
+        focus_app_id: Option<String>,
+        prior_summary: Option<String>,
+    ) -> AiChatReply {
+        let settings = self.get_settings();
+        let key_res = get_api_key_result();
+        let live = self.get_latest();
+        let diff = match (base_snapshot_id, target_snapshot_id) {
+            (Some(b), Some(t)) => self.diff_by_ids(&b, &t).ok(),
+            _ => None,
+        };
+
+        let res = ai::ask_followup(
+            &settings,
+            key_res,
+            &live,
+            diff.as_ref(),
+            focus_app_id.as_deref(),
+            prior_summary.as_deref(),
+            &question,
+            &settings.language,
+        )
+        .await;
+
+        self.log_event(
+            if res.ok { "action" } else { "error" },
+            "ai",
+            if res.ok {
+                format!("AI follow-up answered by {}", res.model_used)
+            } else {
+                format!("AI follow-up failed ({})", res.model_used)
+            },
+            res.error_detail.clone(),
+        );
+        res
+    }
+
+    pub async fn test_ai_connection(&self) -> ai::ConnectionTestResult {
+        let settings = self.get_settings();
+        let key_res = get_api_key_result();
+        let res = match key_res {
+            Ok(k) => ai::test_connection(&settings, k).await,
+            Err(e) => ai::ConnectionTestResult {
+                ok: false,
+                latency_ms: 0,
+                message: format!("系统钥匙串读取 API Key 失败：{e}"),
+            },
+        };
+        self.log_event(
+            if res.ok { "info" } else { "error" },
+            "ai",
+            if res.ok {
+                format!("AI connectivity test passed: {}", res.message)
+            } else {
+                format!("AI connectivity test failed: {}", res.message)
+            },
+            Some(format!("baseUrl={} model={}", settings.base_url, settings.model)),
+        );
+        res
     }
 
     pub fn pause_app_family(&self, family_id: &str) -> ActionOutcome {
         let latest = self.get_latest();
         if let Some(app) = latest.apps.iter().find(|a| a.id == family_id) {
             if app.is_protected {
-                return ActionOutcome {
+                let outcome = ActionOutcome {
                     ok: false,
                     message: "受保护的系统核心进程禁止暂停".into(),
                 };
+                self.log_event("warn", "process", format!("Blocked pause on protected app {}", app.name), None);
+                return outcome;
             }
             let mut paused_any = false;
             let mut last_msg = String::new();
@@ -260,7 +437,7 @@ impl HubState {
                     last_msg = res.message;
                 }
             }
-            return ActionOutcome {
+            let outcome = ActionOutcome {
                 ok: paused_any,
                 message: if paused_any {
                     format!("已温和暂停「{}」(SIGSTOP)，进度已保留", app.name)
@@ -268,7 +445,15 @@ impl HubState {
                     last_msg
                 },
             };
+            self.log_event(
+                if outcome.ok { "action" } else { "error" },
+                "process",
+                format!("Pause app '{}' -> {}", app.name, outcome.message),
+                Some(format!("family_id={family_id}")),
+            );
+            return outcome;
         }
+        self.log_event("warn", "process", format!("Pause target not found: {family_id}"), None);
         ActionOutcome {
             ok: false,
             message: "未找到目标应用，可能已退出".into(),
@@ -287,7 +472,7 @@ impl HubState {
                     resumed_any = true;
                 }
             }
-            return ActionOutcome {
+            let outcome = ActionOutcome {
                 ok: resumed_any,
                 message: if resumed_any {
                     format!("已恢复运行「{}」(SIGCONT)", app.name)
@@ -295,7 +480,15 @@ impl HubState {
                     "未能恢复该应用（或已不在暂停状态）".into()
                 },
             };
+            self.log_event(
+                if outcome.ok { "action" } else { "warn" },
+                "process",
+                format!("Resume app '{}' -> {}", app.name, outcome.message),
+                Some(format!("family_id={family_id}")),
+            );
+            return outcome;
         }
+        self.log_event("warn", "process", format!("Resume target not found: {family_id}"), None);
         ActionOutcome {
             ok: false,
             message: "未找到目标应用".into(),
@@ -304,7 +497,14 @@ impl HubState {
 
     pub fn terminate_pid_safe(&self, pid: u32, force: bool) -> ActionOutcome {
         self.paused_pids.lock().unwrap().remove(&pid);
-        platform::terminate_process(pid, force)
+        let outcome = platform::terminate_process(pid, force);
+        self.log_event(
+            if outcome.ok { "action" } else { "error" },
+            "process",
+            format!("Terminate PID {pid} (force={force}) -> {}", outcome.message),
+            None,
+        );
+        outcome
     }
 }
 
@@ -358,6 +558,14 @@ mod tests {
         assert!(!diag.summary.is_empty());
         assert!(diag.used_offline_fallback);
         assert!(diag.estimated_tokens >= 120);
+
+        // Verify self-diagnostics app logs recorded startup + AI fallback, and retention cleanup works
+        let log_st = hub.log_stats();
+        assert!(log_st.total_count >= 2);
+        let _ = hub.cleanup_logs_older_than(7).unwrap();
+        let cleared_logs = hub.clear_all_logs().unwrap();
+        assert!(cleared_logs >= 2);
+        assert_eq!(hub.log_stats().total_count, 0);
 
         println!(
             "LIVE_HOST_OK os={} score={} headroom={}% mem_gb={:.1}/{:.1} swap_mb={:.0} apps={} top1={} ai_tokens={}",

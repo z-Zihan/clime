@@ -1,15 +1,148 @@
 pub mod redactor;
 
 use crate::models::{
-    AiActionSuggestion, AiDiagnosisResponse, AppSettings, MacroTelemetry, SnapshotDiff,
+    AiActionSuggestion, AiChatReply, AiDiagnosisResponse, AppSettings, MacroTelemetry, SnapshotDiff,
 };
 use serde_json::{json, Value};
+use std::time::Instant;
 
-/// Diagnoses current telemetry + optional snapshot diff using configured OpenAI-compatible / Ollama LLM,
-/// falling back gracefully to an offline deterministic rule engine when no key is configured or offline.
+#[derive(Debug, Clone)]
+pub struct ConnectionTestResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub message: String,
+}
+
+/// Sends a tiny real chat-completion probe to verify baseUrl + model + API key connectivity.
+pub async fn test_connection(settings: &AppSettings, api_key: Option<String>) -> ConnectionTestResult {
+    let started = Instant::now();
+    let is_ollama = settings.provider == "ollama";
+    if settings.base_url.trim().is_empty() {
+        return ConnectionTestResult {
+            ok: false,
+            latency_ms: 0,
+            message: "Base URL is empty".into(),
+        };
+    }
+    if settings.model.trim().is_empty() {
+        return ConnectionTestResult {
+            ok: false,
+            latency_ms: 0,
+            message: "Model name is empty".into(),
+        };
+    }
+    if !is_ollama && api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+        return ConnectionTestResult {
+            ok: false,
+            latency_ms: 0,
+            message: "API Key 未配置或未能从系统钥匙串读取（请重新粘贴 API Key 并保存）".into(),
+        };
+    }
+
+    let endpoint = format!("{}/chat/completions", settings.base_url.trim_end_matches('/'));
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return ConnectionTestResult {
+                ok: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: format!("HTTP client init failed: {e}"),
+            }
+        }
+    };
+
+    let mut req = http_post_chat(&client, &endpoint, settings, api_key.as_deref(), &[
+        json!({ "role": "user", "content": "Reply with exact word: OK" }),
+    ], Some(16));
+
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status();
+            let body_text = resp.text().await.unwrap_or_default();
+            let latency_ms = started.elapsed().as_millis() as u64;
+            if !status.is_success() {
+                let snippet = truncate_error_body(&body_text);
+                return ConnectionTestResult {
+                    ok: false,
+                    latency_ms,
+                    message: format!("HTTP {} from {}: {}", status.as_u16(), endpoint, snippet),
+                };
+            }
+            match serde_json::from_str::<Value>(&body_text) {
+                Ok(body) => {
+                    if extract_message_text(&body).is_some() {
+                        ConnectionTestResult {
+                            ok: true,
+                            latency_ms,
+                            message: format!("Connected to {} ({}ms)", settings.model, latency_ms),
+                        }
+                    } else {
+                        ConnectionTestResult {
+                            ok: false,
+                            latency_ms,
+                            message: format!("HTTP 200 from {} but empty assistant content", endpoint),
+                        }
+                    }
+                }
+                Err(e) => ConnectionTestResult {
+                    ok: false,
+                    latency_ms,
+                    message: format!("Invalid JSON response from {endpoint}: {e}"),
+                },
+            }
+        }
+        Err(e) => ConnectionTestResult {
+            ok: false,
+            latency_ms: started.elapsed().as_millis() as u64,
+            message: format!("Network error calling {endpoint}: {e}"),
+        },
+    }
+    .tap_mut(|_| {
+        let _ = req;
+    })
+}
+
+trait TapMut: Sized {
+    fn tap_mut<F: FnOnce(&mut Self)>(mut self, f: F) -> Self {
+        f(&mut self);
+        self
+    }
+}
+impl<T> TapMut for T {}
+
+fn http_post_chat(
+    client: &reqwest::Client,
+    endpoint: &str,
+    settings: &AppSettings,
+    api_key: Option<&str>,
+    messages: &[Value],
+    max_tokens: Option<u32>,
+) -> reqwest::RequestBuilder {
+    let mut payload = json!({
+        "model": settings.model,
+        "temperature": 0.2,
+        "messages": messages
+    });
+    if let Some(mt) = max_tokens {
+        payload["max_tokens"] = json!(mt);
+    }
+    let mut req = client.post(endpoint).json(&payload);
+    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+        req = req.bearer_auth(key);
+    }
+    let _ = endpoint;
+    let _ = settings;
+    req
+}
+
+/// Diagnoses current telemetry + optional snapshot diff using the configured real OpenAI-compatible / Ollama LLM.
+/// Surfaces the exact HTTP/network/Keychain error reason if the remote call fails instead of failing silently.
 pub async fn run_diagnosis(
     settings: &AppSettings,
-    api_key: Option<String>,
+    api_key_res: Result<Option<String>, String>,
     live: &MacroTelemetry,
     diff: Option<&SnapshotDiff>,
     focus_app_id: Option<&str>,
@@ -19,102 +152,318 @@ pub async fn run_diagnosis(
         redactor::build_redacted_payload(live, diff, focus_app_id);
 
     let is_ollama = settings.provider == "ollama";
-    let can_call_remote = is_ollama || api_key.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let mut error_detail: Option<String> = None;
 
-    if can_call_remote && !settings.base_url.is_empty() && !settings.model.is_empty() {
-        let system_prompt = if language.starts_with("en") {
-            "You are Clime, a concise macOS/Windows performance & thermal diagnostics engineer. Analyze the redacted JSON telemetry and snapshot diff. Respond in clean JSON with keys: summary (string, 2-3 sentences), breakdown (array of 3 short strings), actions (array of {priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:null, targetPid:null})."
+    let resolved_key = match api_key_res {
+        Ok(k) => k,
+        Err(e) => {
+            error_detail = Some(e);
+            None
+        }
+    };
+
+    let has_key = resolved_key
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    if error_detail.is_none() && !is_ollama && !has_key {
+        error_detail = Some(if language.starts_with("en") {
+            "No API Key stored in OS Keychain. Open Settings, paste your API Key, and save.".into()
         } else {
-            "你是 Clime（机候）macOS/Windows 性能与散热诊断专家。请基于脱敏后的整机宏观压力 JSON 和快照差分，输出严格 JSON（不要额外解释），包含字段：summary（2-3 句直击根因）、breakdown（3 条简短拆解字符串数组）、actions（数组，每项含 priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:null, targetPid:null）。"
+            "系统钥匙串中未读到 API Key，请前往「模型与设置」粘贴并保存 API Key。".into()
+        });
+    } else if error_detail.is_none() && (settings.base_url.trim().is_empty() || settings.model.trim().is_empty()) {
+        error_detail = Some("Base URL or Model Name is empty.".into());
+    }
+
+    let can_call_remote =
+        (is_ollama || has_key) && !settings.base_url.trim().is_empty() && !settings.model.trim().is_empty();
+
+    if can_call_remote && error_detail.is_none() {
+        let system_prompt = if language.starts_with("en") {
+            "You are Clime, a concise macOS/Windows performance & thermal diagnostics engineer. Analyze the redacted JSON telemetry and snapshot diff. Respond ONLY with valid JSON containing keys: summary (string, 2-3 direct sentences), breakdown (array of 3-4 short evidence strings), actions (array of {priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:string|null, targetPid:number|null})."
+        } else {
+            "你是 Clime（机候）macOS/Windows 性能与散热诊断专家。请基于脱敏后的整机宏观压力 JSON 和快照差分，直接输出严格 JSON（不要额外 markdown 说明），包含字段：summary（2-3 句直击根因）、breakdown（3-4 条简短证据字符串数组）、actions（数组，每项含 priority:'P0'|'P1'|'P2', title, description, actionType:'pause'|'terminate'|'inspect'|'tip', targetFamilyId:string|null, targetPid:number|null）。"
         };
 
-        let endpoint = format!("{}/chat/completions", settings.base_url.trim_end_matches('/'));
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(28))
-            .build();
-
-        if let Ok(http) = client {
-            let mut req = http.post(&endpoint).json(&json!({
-                "model": settings.model,
-                "temperature": 0.2,
-                "messages": [
-                    { "role": "system", "content": system_prompt },
-                    { "role": "user", "content": redacted_json }
-                ]
-            }));
-            if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
-                req = req.bearer_auth(key);
+        match call_chat_completion(
+            settings,
+            resolved_key.as_deref(),
+            vec![
+                json!({ "role": "system", "content": system_prompt }),
+                json!({ "role": "user", "content": redacted_json }),
+            ],
+            None,
+        )
+        .await
+        {
+            Ok(content) => {
+                let (summary, breakdown, actions) = parse_ai_content_or_prose(&content, language);
+                return AiDiagnosisResponse {
+                    model_used: settings.model.clone(),
+                    used_offline_fallback: false,
+                    error_detail: None,
+                    summary,
+                    breakdown,
+                    actions,
+                    redacted_payload_preview: redacted_json,
+                    estimated_tokens: est_tokens,
+                };
             }
-
-            if let Ok(resp) = req.send().await {
-                if resp.status().is_success() {
-                    if let Ok(body) = resp.json::<Value>().await {
-                        if let Some(content) = body["choices"][0]["message"]["content"].as_str() {
-                            if let Some(parsed) = parse_ai_content(content) {
-                                let (summary, breakdown, actions) = parsed;
-                                return AiDiagnosisResponse {
-                                    model_used: settings.model.clone(),
-                                    used_offline_fallback: false,
-                                    summary,
-                                    breakdown,
-                                    actions,
-                                    redacted_payload_preview: redacted_json,
-                                    estimated_tokens: est_tokens,
-                                };
-                            }
-                        }
-                    }
-                }
+            Err(e) => {
+                error_detail = Some(e);
             }
         }
     }
 
-    // Offline deterministic fallback advisor (works immediately with zero API key!)
-    build_offline_diagnosis(
+    let mut fallback = build_offline_diagnosis(
         live,
         &settings.model,
-        if is_ollama { "local-fallback" } else { "offline-advisor" },
+        if error_detail.is_some() { "fallback" } else { "offline" },
         language,
         redacted_json,
         est_tokens,
-    )
+    );
+    fallback.error_detail = error_detail;
+    fallback
 }
 
-fn parse_ai_content(raw: &str) -> Option<(String, Vec<String>, Vec<AiActionSuggestion>)> {
-    let cleaned = raw
-        .trim()
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-    let val: Value = serde_json::from_str(cleaned).ok()?;
-    let summary = val["summary"].as_str()?.to_string();
-    let breakdown = val["breakdown"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let actions = val["actions"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| {
-                    Some(AiActionSuggestion {
-                        priority: v["priority"].as_str().unwrap_or("P1").to_string(),
-                        title: v["title"].as_str()?.to_string(),
-                        description: v["description"].as_str().unwrap_or("").to_string(),
-                        action_type: v["actionType"].as_str().unwrap_or("inspect").to_string(),
-                        target_family_id: v["targetFamilyId"].as_str().map(String::from),
-                        target_pid: v["targetPid"].as_u64().map(|n| n as u32),
-                    })
+/// Real LLM follow-up Q&A backed by live redacted telemetry + prior diagnosis context.
+pub async fn ask_followup(
+    settings: &AppSettings,
+    api_key_res: Result<Option<String>, String>,
+    live: &MacroTelemetry,
+    diff: Option<&SnapshotDiff>,
+    focus_app_id: Option<&str>,
+    prior_summary: Option<&str>,
+    question: &str,
+    language: &str,
+) -> AiChatReply {
+    let clean_q = redactor::redact_sensitive(question.trim());
+    if clean_q.is_empty() {
+        return AiChatReply {
+            ok: false,
+            model_used: settings.model.clone(),
+            reply: String::new(),
+            error_detail: Some("Question is empty".into()),
+        };
+    }
+
+    let resolved_key = match api_key_res {
+        Ok(k) => k,
+        Err(e) => {
+            return AiChatReply {
+                ok: false,
+                model_used: settings.model.clone(),
+                reply: String::new(),
+                error_detail: Some(format!("钥匙串读取 API Key 失败：{e}")),
+            };
+        }
+    };
+
+    let is_ollama = settings.provider == "ollama";
+    if !is_ollama && resolved_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+        return AiChatReply {
+            ok: false,
+            model_used: settings.model.clone(),
+            reply: String::new(),
+            error_detail: Some(if language.starts_with("en") {
+                "No API Key found in OS Keychain. Please configure your API key in Settings first.".into()
+            } else {
+                "未检测到 API Key，请先在「模型与设置」中填写并保存 API Key。".into()
+            }),
+        };
+    }
+
+    if settings.base_url.trim().is_empty() || settings.model.trim().is_empty() {
+        return AiChatReply {
+            ok: false,
+            model_used: settings.model.clone(),
+            reply: String::new(),
+            error_detail: Some("请先在设置中填写接口地址 URL 和模型名称。".into()),
+        };
+    }
+
+    let (redacted_json, _) = redactor::build_redacted_payload(live, diff, focus_app_id);
+    let sys_prompt = if language.starts_with("en") {
+        "You are Clime, a real-time macOS/Windows performance assistant. Answer the user's follow-up question concisely and accurately based ONLY on the live telemetry snapshot below. Do not fabricate processes or metrics."
+    } else {
+        "你是 Clime（机候）电脑性能与散热监控助手。请严格基于下方实时采集的系统遥测数据，简明准确地回答用户的追问，给出有针对性的判断与可操作建议，不要编造不存在的进程或指标。"
+    };
+
+    let mut user_msg = format!("【当前实时系统遥测】\n{redacted_json}\n");
+    if let Some(prev) = prior_summary.filter(|s| !s.trim().is_empty()) {
+        user_msg.push_str(&format!("\n【上一次诊断结论】\n{prev}\n"));
+    }
+    user_msg.push_str(&format!("\n【用户追问】\n{clean_q}"));
+
+    match call_chat_completion(
+        settings,
+        resolved_key.as_deref(),
+        vec![
+            json!({ "role": "system", "content": sys_prompt }),
+            json!({ "role": "user", "content": user_msg }),
+        ],
+        None,
+    )
+    .await
+    {
+        Ok(answer) => AiChatReply {
+            ok: true,
+            model_used: settings.model.clone(),
+            reply: answer,
+            error_detail: None,
+        },
+        Err(e) => AiChatReply {
+            ok: false,
+            model_used: settings.model.clone(),
+            reply: String::new(),
+            error_detail: Some(e),
+        },
+    }
+}
+
+async fn call_chat_completion(
+    settings: &AppSettings,
+    api_key: Option<&str>,
+    messages: Vec<Value>,
+    max_tokens: Option<u32>,
+) -> Result<String, String> {
+    let endpoint = format!("{}/chat/completions", settings.base_url.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let resp = http_post_chat(&client, &endpoint, settings, api_key, &messages, max_tokens)
+        .send()
+        .await
+        .map_err(|e| format!("请求接口失败 ({endpoint}): {e}"))?;
+
+    let status = resp.status();
+    let body_text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取响应失败 ({endpoint}): {e}"))?;
+
+    if !status.is_success() {
+        let snippet = truncate_error_body(&body_text);
+        return Err(format!("HTTP {} ({endpoint}): {}", status.as_u16(), snippet));
+    }
+
+    let body: Value = serde_json::from_str(&body_text)
+        .map_err(|e| format!("响应不是有效 JSON ({endpoint}): {e}"))?;
+
+    extract_message_text(&body).ok_or_else(|| {
+        format!(
+            "接口返回 200 但未找到有效内容 (choices[0].message.content 为空): {}",
+            truncate_error_body(&body_text)
+        )
+    })
+}
+
+fn extract_message_text(body: &Value) -> Option<String> {
+    let msg = &body["choices"][0]["message"];
+    if let Some(c) = msg["content"].as_str() {
+        let trimmed = strip_think_tags(c);
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    // Reasoning models (GLM / DeepSeek-R1) occasionally place text in reasoning_content
+    if let Some(rc) = msg["reasoning_content"].as_str() {
+        let trimmed = rc.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+fn strip_think_tags(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    while let (Some(start), Some(end)) = (s.find("<think>"), s.find("</think>")) {
+        if end > start {
+            s.replace_range(start..(end + "</think>".len()), "");
+        } else {
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
+fn truncate_error_body(body: &str) -> String {
+    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.len() > 240 {
+        format!("{}...", &flat[..240])
+    } else if flat.is_empty() {
+        "(empty body)".into()
+    } else {
+        flat
+    }
+}
+
+fn parse_ai_content_or_prose(
+    raw: &str,
+    _language: &str,
+) -> (String, Vec<String>, Vec<AiActionSuggestion>) {
+    // Extract outermost JSON object even if wrapped in markdown fences or explanatory prose
+    let candidate = if let (Some(l), Some(r)) = (raw.find('{'), raw.rfind('}')) {
+        if r > l {
+            &raw[l..=r]
+        } else {
+            raw.trim()
+        }
+    } else {
+        raw.trim()
+    };
+
+    if let Ok(val) = serde_json::from_str::<Value>(candidate) {
+        if let Some(summary) = val["summary"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            let breakdown = val["breakdown"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect()
                 })
-                .collect()
-        })
-        .unwrap_or_default();
-    Some((summary, breakdown, actions))
+                .unwrap_or_default();
+            let actions = val["actions"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            let ty = v["actionType"]
+                                .as_str()
+                                .or_else(|| v["action_type"].as_str())
+                                .unwrap_or("inspect")
+                                .to_string();
+                            Some(AiActionSuggestion {
+                                priority: v["priority"].as_str().unwrap_or("P1").to_string(),
+                                title: v["title"].as_str()?.to_string(),
+                                description: v["description"].as_str().unwrap_or("").to_string(),
+                                action_type: ty,
+                                target_family_id: v["targetFamilyId"]
+                                    .as_str()
+                                    .or_else(|| v["target_family_id"].as_str())
+                                    .map(String::from),
+                                target_pid: v["targetPid"]
+                                    .as_u64()
+                                    .or_else(|| v["target_pid"].as_u64())
+                                    .map(|n| n as u32),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            return (summary, breakdown, actions);
+        }
+    }
+
+    // If the model replied in clean prose/markdown rather than JSON, show its REAL answer directly!
+    (raw.trim().to_string(), vec![], vec![])
 }
 
 fn build_offline_diagnosis(
@@ -221,6 +570,7 @@ fn build_offline_diagnosis(
     AiDiagnosisResponse {
         model_used: format!("{} ({})", model_name, tag),
         used_offline_fallback: true,
+        error_detail: None,
         summary,
         breakdown,
         actions,
