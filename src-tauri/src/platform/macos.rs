@@ -257,6 +257,8 @@ pub fn refresh_sys(sys: &mut System, disks: &mut Disks, components: &mut Compone
 #[link(name = "objc", kind = "dylib")]
 #[link(name = "AppKit", kind = "framework")]
 #[link(name = "QuartzCore", kind = "framework")]
+#[link(name = "CoreGraphics", kind = "framework")]
+#[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn objc_getClass(name: *const libc::c_char) -> *mut libc::c_void;
     fn sel_registerName(name: *const libc::c_char) -> *const libc::c_void;
@@ -274,6 +276,15 @@ extern "C" {
     ) -> bool;
     fn class_getInstanceSize(cls: *mut libc::c_void) -> usize;
     fn object_setClass(obj: *mut libc::c_void, cls: *mut libc::c_void) -> *mut libc::c_void;
+    fn CFArrayGetCount(arr: *const libc::c_void) -> isize;
+    fn CFArrayGetValueAtIndex(arr: *const libc::c_void, idx: isize) -> *const libc::c_void;
+    fn CFDictionaryGetValue(dict: *const libc::c_void, key: *const libc::c_void) -> *const libc::c_void;
+    fn CFNumberGetValue(num: *const libc::c_void, the_type: isize, value_ptr: *mut libc::c_void) -> bool;
+    fn CGRectMakeWithDictionaryRepresentation(
+        dict: *const libc::c_void,
+        rect: *mut CocoaRect,
+    ) -> bool;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const libc::c_void;
 }
 
 #[allow(clashing_extern_declarations)]
@@ -504,6 +515,223 @@ pub fn invalidate_popover_shadow(ns_window: *mut libc::c_void) {
         let sel_inval_shadow = sel_registerName(b"invalidateShadow\0".as_ptr().cast());
         let send_void: MsgVoid = std::mem::transmute(objc_msgSend as *const ());
         send_void(ns_window, sel_inval_shadow);
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct CocoaPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct CocoaSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct CocoaRect {
+    origin: CocoaPoint,
+    size: CocoaSize,
+}
+
+fn cf_dict_str(dict: *const libc::c_void, key: &str) -> Option<*const libc::c_void> {
+    let cf_key = unsafe { create_nsstring(key)? };
+    let val = unsafe { CFDictionaryGetValue(dict, cf_key) };
+    unsafe { release_cf(cf_key) };
+    if val.is_null() { None } else { Some(val) }
+}
+
+/// Measures the exact live macOS Menu Bar height (in Cocoa points) for the given screen.
+/// Uses `visibleFrame` when available (e.g. notch display 33pt), and falls back to WindowServer's
+/// live `kCGWindowLayer == 24` ("Menubar") window on secondary Displays with Separate Spaces
+/// where `visibleFrame` reports the full screen height (e.g. 30pt on external 4K HiDPI monitors).
+unsafe fn measure_screen_menubar_height(
+    screen: *mut libc::c_void,
+    frame: CocoaRect,
+    all_screens: *mut libc::c_void,
+) -> f64 {
+    type MsgRect = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> CocoaRect;
+    #[cfg(target_arch = "aarch64")]
+    let send_rect: MsgRect = std::mem::transmute(objc_msgSend as *const ());
+    #[cfg(target_arch = "x86_64")]
+    let send_rect: MsgRect = {
+        #[link(name = "objc", kind = "dylib")]
+        #[allow(clashing_extern_declarations)]
+        extern "C" {
+            fn objc_msgSend_stret();
+        }
+        std::mem::transmute(objc_msgSend_stret as *const ())
+    };
+
+    let sel_visible = sel_registerName(b"visibleFrame\0".as_ptr().cast());
+    let vis: CocoaRect = send_rect(screen, sel_visible);
+    let frame_top = frame.origin.y + frame.size.height;
+    let vis_top = vis.origin.y + vis.size.height;
+    let vis_diff = frame_top - vis_top;
+    if (20.0..=60.0).contains(&vis_diff) {
+        return vis_diff;
+    }
+
+    // Scan WindowServer's live Menubar window (kCGWindowLayer == 24) matching this screen's bounds.
+    // kCGWindowListOptionOnScreenOnly = 1 << 0, kCGNullWindowID = 0
+    let list = CGWindowListCopyWindowInfo(1 << 0, 0);
+    if !list.is_null() {
+        let count = CFArrayGetCount(list);
+        for i in 0..count {
+            let info = CFArrayGetValueAtIndex(list, i);
+            if info.is_null() {
+                continue;
+            }
+            let layer_ok = cf_dict_str(info, "kCGWindowLayer")
+                .map(|num| {
+                    let mut layer: i64 = 0;
+                    // kCFNumberSInt64Type = 4
+                    CFNumberGetValue(num, 4, (&mut layer as *mut i64).cast::<libc::c_void>()) && layer == 24
+                })
+                .unwrap_or(false);
+            if !layer_ok {
+                continue;
+            }
+            if let Some(bounds_num_dict) = cf_dict_str(info, "kCGWindowBounds") {
+                let mut rect = CocoaRect::default();
+                // CoreGraphics bounds are top-down; compare width/height & X offset against Cocoa screen frame.
+                // On multi-monitor setups, secondary screens can have flipped Y, so match by width & height >= 20
+                // and Cocoa horizontal containment (origin.x matches screen.frame.origin.x!).
+                if CGRectMakeWithDictionaryRepresentation(bounds_num_dict, &mut rect)
+                    && (rect.size.height >= 20.0 && rect.size.height <= 60.0)
+                    && (rect.size.width - frame.size.width).abs() < 4.0
+                    && (rect.origin.x - frame.origin.x).abs() < 4.0
+                {
+                    release_cf(list);
+                    return rect.size.height;
+                }
+            }
+        }
+        release_cf(list);
+    }
+
+    // Fall back to primary display's visible menu bar height or 30pt default
+    if !all_screens.is_null() && CFArrayGetCount(all_screens) > 0 {
+        let primary = CFArrayGetValueAtIndex(all_screens, 0) as *mut libc::c_void;
+        if !primary.is_null() && primary != screen {
+            let p_frame: CocoaRect = send_rect(primary, sel_registerName(b"frame\0".as_ptr().cast()));
+            let p_vis: CocoaRect = send_rect(primary, sel_visible);
+            let p_diff = (p_frame.origin.y + p_frame.size.height) - (p_vis.origin.y + p_vis.size.height);
+            if (20.0..=60.0).contains(&p_diff) {
+                return p_diff;
+            }
+        }
+    }
+    30.0
+}
+
+/// Pure AppKit Cocoa positioning for the menu-bar `popover` NSPanel.
+/// Reads `[NSEvent mouseLocation]` directly in macOS global Cocoa points (zero Retina 2x / negative-X
+/// / vertical-stacked multi-monitor coordinate drift!), clamps inside the clicked screen, snaps
+/// snugly below that display's exact Menu Bar height, and returns `(left_x, top_y)` in Cocoa points.
+pub fn anchor_popover_under_mouse(ns_window: *mut libc::c_void) -> (f64, f64) {
+    if ns_window.is_null() {
+        return (100.0, 30.0);
+    }
+    unsafe {
+        type MsgPoint = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> CocoaPoint;
+        type MsgRect = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> CocoaRect;
+        type MsgUsize = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void) -> usize;
+        type MsgSetTopLeft = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, CocoaPoint);
+
+        let send_point: MsgPoint = std::mem::transmute(objc_msgSend as *const ());
+        #[cfg(target_arch = "aarch64")]
+        let send_rect: MsgRect = std::mem::transmute(objc_msgSend as *const ());
+        #[cfg(target_arch = "x86_64")]
+        let send_rect: MsgRect = {
+            #[link(name = "objc", kind = "dylib")]
+            #[allow(clashing_extern_declarations)]
+            extern "C" {
+                fn objc_msgSend_stret();
+            }
+            std::mem::transmute(objc_msgSend_stret as *const ())
+        };
+        let send_usize: MsgUsize = std::mem::transmute(objc_msgSend as *const ());
+        let send_top_left: MsgSetTopLeft = std::mem::transmute(objc_msgSend as *const ());
+
+        let ns_event_cls = objc_getClass(b"NSEvent\0".as_ptr().cast());
+        let ns_screen_cls = objc_getClass(b"NSScreen\0".as_ptr().cast());
+        let sel_mouse = sel_registerName(b"mouseLocation\0".as_ptr().cast());
+        let sel_screens = sel_registerName(b"screens\0".as_ptr().cast());
+        let sel_frame = sel_registerName(b"frame\0".as_ptr().cast());
+        let sel_set_top_left = sel_registerName(b"setFrameTopLeftPoint:\0".as_ptr().cast());
+
+        let mouse = if !ns_event_cls.is_null() {
+            send_point(ns_event_cls, sel_mouse)
+        } else {
+            CocoaPoint { x: 200.0, y: 200.0 }
+        };
+        let win_frame: CocoaRect = send_rect(ns_window, sel_frame);
+        let win_w = if win_frame.size.width > 50.0 { win_frame.size.width } else { 360.0 };
+
+        let screens = if !ns_screen_cls.is_null() {
+            send_usize(ns_screen_cls, sel_screens) as *mut libc::c_void
+        } else {
+            std::ptr::null_mut()
+        };
+
+        // Pick the NSScreen whose Cocoa frame contains the clicked mouseLocation (fallback to primary screen)
+        let mut target_screen: *mut libc::c_void = std::ptr::null_mut();
+        let screen_count;
+        if !screens.is_null() {
+            screen_count = CFArrayGetCount(screens).max(0) as usize;
+            for i in 0..screen_count {
+                let sc = CFArrayGetValueAtIndex(screens, i as isize) as *mut libc::c_void;
+                if sc.is_null() {
+                    continue;
+                }
+                let f: CocoaRect = send_rect(sc, sel_frame);
+                if mouse.x >= f.origin.x
+                    && mouse.x <= f.origin.x + f.size.width
+                    && mouse.y >= f.origin.y
+                    && mouse.y <= f.origin.y + f.size.height
+                {
+                    target_screen = sc;
+                    break;
+                }
+            }
+            if target_screen.is_null() && screen_count > 0 {
+                target_screen = CFArrayGetValueAtIndex(screens, 0) as *mut libc::c_void;
+            }
+        }
+
+        let (left_x, top_y) = if !target_screen.is_null() {
+            let sf: CocoaRect = send_rect(target_screen, sel_frame);
+            let mb_h = measure_screen_menubar_height(target_screen, sf, screens);
+            let min_x = sf.origin.x + 8.0;
+            let max_x = (sf.origin.x + sf.size.width - win_w - 8.0).max(min_x);
+            let left = (mouse.x - win_w / 2.0).clamp(min_x, max_x);
+            let top = sf.origin.y + sf.size.height - mb_h + 4.0;
+            (left, top)
+        } else {
+            ((mouse.x - win_w / 2.0).max(8.0), mouse.y + 4.0)
+        };
+
+        let _ = sel_set_top_left;
+        send_top_left(ns_window, sel_set_top_left, CocoaPoint { x: left_x, y: top_y });
+        (left_x, top_y)
+    }
+}
+
+pub fn set_popover_top_left(ns_window: *mut libc::c_void, left_x: f64, top_y: f64) {
+    if ns_window.is_null() {
+        return;
+    }
+    unsafe {
+        type MsgSetTopLeft = unsafe extern "C" fn(*mut libc::c_void, *const libc::c_void, CocoaPoint);
+        let send_top_left: MsgSetTopLeft = std::mem::transmute(objc_msgSend as *const ());
+        let sel_set_top_left = sel_registerName(b"setFrameTopLeftPoint:\0".as_ptr().cast());
+        send_top_left(ns_window, sel_set_top_left, CocoaPoint { x: left_x, y: top_y });
     }
 }
 

@@ -10,7 +10,8 @@ use crate::models::{
     MacroTelemetry, ResourceSnapshot, SaveSettingsInput, SnapshotDiff, SnapshotStats,
 };
 use crate::platform::{
-    activate_macos_app, configure_macos_popover, invalidate_macos_popover_shadow,
+    activate_macos_app, anchor_macos_popover_under_mouse, apply_macos_popover_top_left,
+    configure_macos_popover, invalidate_macos_popover_shadow,
 };
 use crate::state::HubState;
 use serde::Serialize;
@@ -26,7 +27,12 @@ struct AppHub(Arc<HubState>);
 
 #[derive(Clone, Copy)]
 struct TrayAnchor {
+    // On macOS: exact Cocoa `frameTopLeftPoint` `(left_x, top_y)` saved from `[NSEvent mouseLocation]`
+    cocoa_top_left: (f64, f64),
+    // On Windows/Linux: tray icon rect and click physical pos
+    #[allow(dead_code)]
     rect: tauri::Rect,
+    #[allow(dead_code)]
     click_pos: tauri::PhysicalPosition<f64>,
 }
 
@@ -43,6 +49,7 @@ struct NavigatePayload {
 
 /// Retina-safe, multi-monitor-clamped positioning that anchors the 428px Read-Only Popover
 /// directly beneath the clicked Menu Bar / System Tray icon.
+#[cfg(not(target_os = "macos"))]
 fn position_popover_under_tray(
     win: &tauri::WebviewWindow,
     icon_rect: tauri::Rect,
@@ -429,6 +436,13 @@ fn resize_popover(
         )));
         if let Some(saved) = *anchor.0.lock().unwrap() {
             if pop.is_visible().unwrap_or(false) {
+                #[cfg(target_os = "macos")]
+                apply_macos_popover_top_left(
+                    &pop,
+                    saved.cocoa_top_left.0,
+                    saved.cocoa_top_left.1,
+                );
+                #[cfg(not(target_os = "macos"))]
                 position_popover_under_tray(&pop, saved.rect, saved.click_pos);
             }
         }
@@ -558,17 +572,9 @@ pub fn run() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        if let Some(anchor_state) = app.try_state::<SavedTrayAnchor>() {
-                            *anchor_state.0.lock().unwrap() = Some(TrayAnchor {
-                                rect,
-                                click_pos: position,
-                            });
-                        }
                         let recently_auto_hidden = app
                             .try_state::<LastPopoverHide>()
-                            .and_then(|st| {
-                                *st.0.lock().unwrap()
-                            })
+                            .and_then(|st| *st.0.lock().unwrap())
                             .map(|t| t.elapsed() < Duration::from_millis(250))
                             .unwrap_or(false);
 
@@ -589,7 +595,6 @@ pub fn run() {
                                 #[cfg(target_os = "macos")]
                                 let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-                                position_popover_under_tray(&win, rect, position);
                                 if let Some(hub_state) = app.try_state::<AppHub>() {
                                     let _ = app.emit("telemetry-updated", hub_state.0.get_latest());
                                     hub_state.0.log_event(
@@ -605,13 +610,36 @@ pub fn run() {
                                     if let Some(st) = app.try_state::<LastPopoverOpen>() {
                                         *st.0.lock().unwrap() = Some(Instant::now());
                                     }
+                                    configure_macos_popover(&win);
+                                    let cocoa_pt = anchor_macos_popover_under_mouse(&win);
+                                    if let Some(anchor_state) = app.try_state::<SavedTrayAnchor>() {
+                                        *anchor_state.0.lock().unwrap() = Some(TrayAnchor {
+                                            cocoa_top_left: cocoa_pt,
+                                            rect,
+                                            click_pos: position,
+                                        });
+                                    }
                                     let _ = win.show();
                                     if let Ok(ptr) = win.ns_window() {
                                         crate::platform::macos::present_popover_window(ptr);
+                                        // Pin right after orderFrontRegardless so macOS never drifts it
+                                        crate::platform::macos::set_popover_top_left(
+                                            ptr,
+                                            cocoa_pt.0,
+                                            cocoa_pt.1,
+                                        );
                                     }
                                 }
                                 #[cfg(not(target_os = "macos"))]
                                 {
+                                    if let Some(anchor_state) = app.try_state::<SavedTrayAnchor>() {
+                                        *anchor_state.0.lock().unwrap() = Some(TrayAnchor {
+                                            cocoa_top_left: (0.0, 0.0),
+                                            rect,
+                                            click_pos: position,
+                                        });
+                                    }
+                                    position_popover_under_tray(&win, rect, position);
                                     let _ = win.show();
                                     let _ = win.set_focus();
                                 }

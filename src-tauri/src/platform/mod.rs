@@ -149,6 +149,32 @@ pub fn invalidate_macos_popover_shadow(win: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "macos"))]
 pub fn invalidate_macos_popover_shadow(_win: &tauri::WebviewWindow) {}
 
+#[cfg(target_os = "macos")]
+pub fn anchor_macos_popover_under_mouse(win: &tauri::WebviewWindow) -> (f64, f64) {
+    if let Ok(ptr) = win.ns_window() {
+        return macos::anchor_popover_under_mouse(ptr);
+    }
+    (100.0, 30.0)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn anchor_macos_popover_under_mouse(_win: &tauri::WebviewWindow) -> (f64, f64) {
+    (100.0, 30.0)
+}
+
+#[cfg(target_os = "macos")]
+pub fn apply_macos_popover_top_left(win: &tauri::WebviewWindow, left_x: f64, top_y: f64) {
+    let win_clone = win.clone();
+    let _ = win.run_on_main_thread(move || {
+        if let Ok(ptr) = win_clone.ns_window() {
+            macos::set_popover_top_left(ptr, left_x, top_y);
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn apply_macos_popover_top_left(_win: &tauri::WebviewWindow, _left_x: f64, _top_y: f64) {}
+
 pub fn reveal_app_path(path: &str) -> ActionOutcome {
     #[cfg(target_os = "macos")]
     return macos::reveal_path(path);
