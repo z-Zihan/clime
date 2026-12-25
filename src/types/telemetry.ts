@@ -172,6 +172,7 @@ export interface AiActionSuggestion {
 export interface AiDiagnosisResponse {
   modelUsed: string;
   usedOfflineFallback: boolean;
+  errorDetail?: string | null;
   summary: string;
   breakdown: string[];
   actions: AiActionSuggestion[];

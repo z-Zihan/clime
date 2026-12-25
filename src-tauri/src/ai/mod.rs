@@ -54,9 +54,14 @@ pub async fn test_connection(settings: &AppSettings, api_key: Option<String>) ->
         }
     };
 
-    let mut req = http_post_chat(&client, &endpoint, settings, api_key.as_deref(), &[
-        json!({ "role": "user", "content": "Reply with exact word: OK" }),
-    ], Some(16));
+    let req = http_post_chat(
+        &client,
+        &endpoint,
+        settings,
+        api_key.as_deref(),
+        &[json!({ "role": "user", "content": "Reply with exact word: OK" })],
+        Some(16),
+    );
 
     match req.send().await {
         Ok(resp) => {
@@ -100,18 +105,7 @@ pub async fn test_connection(settings: &AppSettings, api_key: Option<String>) ->
             message: format!("Network error calling {endpoint}: {e}"),
         },
     }
-    .tap_mut(|_| {
-        let _ = req;
-    })
 }
-
-trait TapMut: Sized {
-    fn tap_mut<F: FnOnce(&mut Self)>(mut self, f: F) -> Self {
-        f(&mut self);
-        self
-    }
-}
-impl<T> TapMut for T {}
 
 fn http_post_chat(
     client: &reqwest::Client,
