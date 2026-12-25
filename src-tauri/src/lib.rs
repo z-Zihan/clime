@@ -393,10 +393,9 @@ pub fn run() {
                                     if let Some(st) = app.try_state::<LastPopoverOpen>() {
                                         *st.0.lock().unwrap() = Some(Instant::now());
                                     }
+                                    let _ = win.show();
                                     if let Ok(ptr) = win.ns_window() {
                                         crate::platform::macos::present_popover_window(ptr);
-                                    } else {
-                                        let _ = win.show();
                                     }
                                 }
                                 #[cfg(not(target_os = "macos"))]
