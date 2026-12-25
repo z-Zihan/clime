@@ -86,18 +86,11 @@ export const AppInspector: React.FC<AppInspectorProps> = ({
         title: "PID",
         dataIndex: "pid",
         key: "pid",
-        width: 82,
-        render: (pid: number, row) => (
-          <Space size={5}>
-            <span className="mono" style={{ fontWeight: 600 }}>
-              {pid}
-            </span>
-            {row.isHot && (
-              <Tag color="volcano" style={{ marginInlineEnd: 0, fontSize: 10 }}>
-                {t.detail.hotFocus}
-              </Tag>
-            )}
-          </Space>
+        width: 78,
+        render: (pid: number) => (
+          <span className="mono" style={{ fontWeight: 600, whiteSpace: "nowrap" }}>
+            {pid}
+          </span>
         ),
       },
       {
@@ -107,7 +100,19 @@ export const AppInspector: React.FC<AppInspectorProps> = ({
         render: (_, row) => (
           <Tooltip title={<span className="mono">{row.cmd}</span>} placement="topLeft">
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600 }}>{row.role}</div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12.5, fontWeight: 640, color: "var(--txt)" }}>
+                  {row.role}
+                </span>
+                {row.isHot && (
+                  <Tag
+                    color="volcano"
+                    style={{ marginInlineEnd: 0, fontSize: 10.5, lineHeight: "16px", padding: "0 6px" }}
+                  >
+                    {t.detail.hotFocus}
+                  </Tag>
+                )}
+              </div>
               <div
                 className="mono"
                 style={{
@@ -116,6 +121,7 @@ export const AppInspector: React.FC<AppInspectorProps> = ({
                   whiteSpace: "nowrap",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
+                  marginTop: 2,
                 }}
               >
                 {row.cmd}
