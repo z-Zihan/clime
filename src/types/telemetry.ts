@@ -43,6 +43,7 @@ export interface AppFamily {
   isProtected: boolean;
   canPause: boolean;
   processCount: number;
+  exePath?: string | null;
   trend: number[];
   children: ChildProcessInfo[];
 }
@@ -73,6 +74,7 @@ export interface MacroTelemetry {
   summaryEn: string;
   allocations: AllocationSlice[];
   totalAppCount: number;
+  macroTrend?: number[];
   apps: AppFamily[];
   capabilities: PlatformCapabilities;
 }

@@ -390,6 +390,17 @@ fn terminate_process_pid(
 }
 
 #[tauri::command]
+fn reveal_app_path_cmd(
+    app: tauri::AppHandle,
+    hub: State<'_, AppHub>,
+    path: String,
+) -> ActionOutcome {
+    let res = hub.0.reveal_app_path(&path);
+    let _ = app.emit("logs-updated", ());
+    res
+}
+
+#[tauri::command]
 fn open_detail_window(
     app: tauri::AppHandle,
     tab: Option<String>,
@@ -690,6 +701,7 @@ pub fn run() {
             pause_app_family,
             resume_app_family,
             terminate_process_pid,
+            reveal_app_path_cmd,
             open_detail_window,
             hide_popover,
             resize_popover,

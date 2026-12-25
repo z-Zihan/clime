@@ -335,13 +335,13 @@ export const AiDiagnosticsView: React.FC<AiDiagnosticsViewProps> = ({
           />
         )}
 
-        {/* Diagnostic Reasoning Chain (@ant-design/x ThoughtChain) */}
+        {/* Diagnostic Reasoning Chain (@ant-design/x ThoughtChain, collapsed by default to keep focus sharp) */}
         <Card
           size="small"
           style={{ background: "var(--surface)", borderColor: "var(--line)" }}
-          styles={{ body: { padding: "10px 14px" } }}
+          styles={{ body: { padding: "8px 14px" } }}
         >
-          <ThoughtChain items={thoughtItems} defaultExpandedKeys={["reason"]} line="dashed" />
+          <ThoughtChain items={thoughtItems} defaultExpandedKeys={[]} line="dashed" />
         </Card>
 
         {/* Structured Diagnosis Result (Markdown Rendered) */}

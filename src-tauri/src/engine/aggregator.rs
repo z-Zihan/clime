@@ -3,7 +3,7 @@ use crate::platform::RawProcess;
 use std::collections::HashMap;
 
 /// Extracts logical app family identity across macOS (.app bundles) and Windows (Program Files / AppData).
-pub fn aggregate_processes(raw: &[RawProcess], marathon_secs: u64) -> Vec<AppFamily> {
+pub fn aggregate_processes(raw: &[RawProcess], marathon_secs: u64, total_memory_bytes: u64) -> Vec<AppFamily> {
     let by_pid: HashMap<u32, &RawProcess> = raw.iter().map(|p| (p.pid, p)).collect();
     let mut groups: HashMap<String, Vec<&RawProcess>> = HashMap::new();
 
@@ -15,7 +15,7 @@ pub fn aggregate_processes(raw: &[RawProcess], marathon_secs: u64) -> Vec<AppFam
         groups.entry(family_key).or_default().push(proc_);
     }
 
-    let total_mem_gb = 16.0_f64;
+    let mem_denom = total_memory_bytes.max(1024 * 1024 * 1024) as f64;
     let mut families: Vec<AppFamily> = groups
         .into_iter()
         .map(|(key, mut procs)| {
@@ -32,6 +32,7 @@ pub fn aggregate_processes(raw: &[RawProcess], marathon_secs: u64) -> Vec<AppFam
             let max_runtime = procs.iter().map(|p| p.run_time_secs).max().unwrap_or(0);
             let is_protected = procs.iter().all(|p| p.is_protected);
             let lead = procs[0];
+            let exe_path = extract_reveal_path(&lead.exe);
 
             let display_name = friendly_family_name(&key, lead);
             let icon_kind = detect_icon_kind(&key, &display_name).to_string();
@@ -40,7 +41,7 @@ pub fn aggregate_processes(raw: &[RawProcess], marathon_secs: u64) -> Vec<AppFam
 
             let cpu_contrib = (cpu_pct / 180.0 * 45.0).min(48.0);
             let mem_gb = memory_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-            let mem_contrib = ((memory_bytes as f32 / (16.0 * 1024.0 * 1024.0 * 1024.0)) * 36.0).min(36.0);
+            let mem_contrib = (((memory_bytes as f64 / mem_denom) as f32) * 36.0).min(36.0);
             let io_contrib = ((disk_bps as f32 / (120.0 * 1024.0 * 1024.0)) * 12.0).min(12.0);
             let bg_bonus: f32 = if max_runtime >= marathon_secs && cpu_pct >= 35.0 {
                 14.0
@@ -50,7 +51,6 @@ pub fn aggregate_processes(raw: &[RawProcess], marathon_secs: u64) -> Vec<AppFam
             let score = (cpu_contrib + mem_contrib + io_contrib + bg_bonus)
                 .round()
                 .clamp(1.0, 99.0) as u8;
-            let _ = total_mem_gb;
 
             let is_marathon = max_runtime >= marathon_secs && (cpu_pct >= 45.0 || mem_gb >= 3.0);
             let watts_est = (((cpu_pct / 100.0) * 7.2 + (gpu_est / 100.0) * 4.0) * 10.0).round() / 10.0;
@@ -97,10 +97,8 @@ pub fn aggregate_processes(raw: &[RawProcess], marathon_secs: u64) -> Vec<AppFam
                 is_protected,
                 can_pause: is_cli && !is_protected,
                 process_count: procs.len(),
-                trend: {
-                    let s = score as u16;
-                    vec![(s / 2) as u8, (s * 2 / 3) as u8, (s * 4 / 5) as u8, score]
-                },
+                exe_path,
+                trend: vec![score],
                 children,
             }
         })
@@ -150,6 +148,16 @@ fn resolve_family_key(p: &RawProcess, by_pid: &HashMap<u32, &RawProcess>, depth:
     }
 
     format!("proc:{}", p.name)
+}
+
+fn extract_reveal_path(path: &str) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    if let Some(idx) = path.find(".app/") {
+        return Some(format!("{}.app", &path[..idx]));
+    }
+    Some(path.to_string())
 }
 
 fn extract_macos_app_bundle(path: &str) -> Option<String> {
@@ -269,7 +277,7 @@ mod tests {
             mk_proc(21, "Code.exe", "C:\\Program Files\\Microsoft VS Code\\resources\\app\\Code.exe", "Code.exe --type=renderer", 25.0, 1.4),
             mk_proc(30, "python3", "/usr/bin/python3", "python3 train_lora.py --mps", 210.0, 3.2),
         ];
-        let families = aggregate_processes(&procs, 600);
+        let families = aggregate_processes(&procs, 600, 16 * 1024 * 1024 * 1024);
         assert_eq!(families.len(), 3);
         assert!(families.iter().any(|f| f.name == "Terminal · python3 train_lora.py" && f.process_count == 1));
         assert!(families.iter().any(|f| f.name == "Google Chrome" && f.process_count == 2));

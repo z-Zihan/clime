@@ -77,8 +77,8 @@ impl SnapshotStore {
     }
 
     pub fn insert(&self, mut snap: ResourceSnapshot) -> Result<ResourceSnapshot, StorageError> {
-        let json = serde_json::to_string(&snap.top_apps)?;
-        let approx_bytes = json.len() as u64 + 160;
+        let json = serde_json::to_string(&snap)?;
+        let approx_bytes = json.len() as u64 + 128;
         snap.approx_bytes = approx_bytes;
         self.conn.execute(
             "INSERT INTO snapshots (id, created_at_ms, trigger_kind, macro_score, payload_json, approx_bytes)
@@ -115,22 +115,33 @@ impl SnapshotStore {
         let mut out = Vec::new();
         for item in rows {
             let (id, created_at_ms, trigger_kind, macro_score, payload_json, approx_bytes) = item?;
-            let top_apps: Vec<AppFamily> = serde_json::from_str(&payload_json).unwrap_or_default();
-            out.push(ResourceSnapshot {
-                id,
-                created_at_ms,
-                trigger_kind,
-                macro_score,
-                headroom_pct: 100u8.saturating_sub(macro_score).max(4),
-                temp_c: None,
-                thermal_state: if macro_score >= 75 { "serious" } else if macro_score >= 45 { "fair" } else { "nominal" }.into(),
-                cpu_total_pct: top_apps.first().map(|a: &crate::models::AppFamily| a.cpu_pct).unwrap_or(0.0),
-                memory_pressure_pct: macro_score.saturating_sub(5),
-                swap_used_bytes: 0,
-                disk_io_bytes_per_sec: 0,
-                top_apps,
-                approx_bytes,
-            });
+            if let Ok(mut full) = serde_json::from_str::<ResourceSnapshot>(&payload_json) {
+                full.id = id;
+                full.created_at_ms = created_at_ms;
+                full.trigger_kind = trigger_kind;
+                full.macro_score = macro_score;
+                full.headroom_pct = 100u8.saturating_sub(macro_score).max(4);
+                full.approx_bytes = approx_bytes;
+                out.push(full);
+            } else {
+                // Backward-compatible decode for older rows storing only Vec<AppFamily>
+                let top_apps: Vec<AppFamily> = serde_json::from_str(&payload_json).unwrap_or_default();
+                out.push(ResourceSnapshot {
+                    id,
+                    created_at_ms,
+                    trigger_kind,
+                    macro_score,
+                    headroom_pct: 100u8.saturating_sub(macro_score).max(4),
+                    temp_c: None,
+                    thermal_state: if macro_score >= 75 { "serious" } else if macro_score >= 45 { "fair" } else { "nominal" }.into(),
+                    cpu_total_pct: top_apps.first().map(|a: &crate::models::AppFamily| a.cpu_pct).unwrap_or(0.0),
+                    memory_pressure_pct: macro_score.saturating_sub(5),
+                    swap_used_bytes: 0,
+                    disk_io_bytes_per_sec: 0,
+                    top_apps,
+                    approx_bytes,
+                });
+            }
         }
         Ok(out)
     }
@@ -341,6 +352,7 @@ mod tests {
                 is_protected: false,
                 can_pause: true,
                 process_count: 2,
+                exe_path: None,
                 trend: vec![60, 75, 85, score],
                 children: vec![],
             }],
@@ -356,6 +368,10 @@ mod tests {
         store.insert(dummy_snap("now", 0, 81)).unwrap();
 
         assert_eq!(store.stats().unwrap().total_count, 3);
+        let loaded = store.list_recent(5).unwrap();
+        let now_rec = loaded.iter().find(|s| s.id == "now").unwrap();
+        assert_eq!(now_rec.temp_c, Some(65.0));
+        assert_eq!(now_rec.swap_used_bytes, 1_000_000_000);
 
         // Clean snapshots older than 7 days
         let removed = store.purge_older_than_days(7).unwrap();

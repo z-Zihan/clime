@@ -44,6 +44,8 @@ pub struct AppFamily {
     pub is_protected: bool,
     pub can_pause: bool,
     pub process_count: usize,
+    #[serde(default)]
+    pub exe_path: Option<String>,
     pub trend: Vec<u8>,
     pub children: Vec<ChildProcessInfo>,
 }
@@ -78,6 +80,8 @@ pub struct MacroTelemetry {
     pub summary_en: String,
     pub allocations: Vec<AllocationSlice>,
     pub total_app_count: usize,
+    #[serde(default)]
+    pub macro_trend: Vec<u8>,
     pub apps: Vec<AppFamily>,
     pub capabilities: PlatformCapabilities,
 }

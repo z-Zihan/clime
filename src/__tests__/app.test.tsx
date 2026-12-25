@@ -62,15 +62,14 @@ describe("Clime UI Core Flows", () => {
     render(<App />);
 
     await screen.findByTestId("detail-cockpit");
-    fireEvent.click(screen.getByText("自动快照"));
+    fireEvent.click(screen.getByTestId("nav-tab-snapshots"));
 
     const clean7d = await screen.findByTestId("cleanup-7d-btn");
     fireEvent.click(clean7d);
 
-    // Two-step clear all
     const clearAllBtn = await screen.findByTestId("clear-all-btn");
     fireEvent.click(clearAllBtn);
-    const confirmBtn = await screen.findByTestId("confirm-clear-all-btn");
+    const confirmBtn = await screen.findByRole("button", { name: /确认清空全部|Confirm Clear All/i });
     fireEvent.click(confirmBtn);
 
     await waitFor(() => {
@@ -83,7 +82,7 @@ describe("Clime UI Core Flows", () => {
     render(<App />);
 
     await screen.findByTestId("detail-cockpit");
-    fireEvent.click(screen.getByText("模型与设置"));
+    fireEvent.click(screen.getByTestId("nav-tab-settings"));
 
     fireEvent.click(await screen.findByTestId("provider-card-glm"));
     const urlInput = (await screen.findByTestId("settings-base-url")) as HTMLInputElement;
@@ -92,11 +91,12 @@ describe("Clime UI Core Flows", () => {
     fireEvent.click(screen.getByTestId("provider-card-ollama"));
     expect(urlInput.value).toContain("127.0.0.1:11434");
 
-    // App Logs viewer: filter issues, clean > 7d, and two-step clear all
+    // App Logs viewer: clean > 7d and Popconfirm clear all
     expect(await screen.findByTestId("app-logs-panel")).toBeTruthy();
     fireEvent.click(screen.getByTestId("logs-cleanup-7d-btn"));
     fireEvent.click(screen.getByTestId("logs-clear-all-btn"));
-    fireEvent.click(await screen.findByTestId("logs-confirm-clear-btn"));
+    const confirmBtn = await screen.findByRole("button", { name: /确认清空|Confirm Clear/i });
+    fireEvent.click(confirmBtn);
 
     await waitFor(() => {
       expect((screen.getByTestId("logs-clear-all-btn") as HTMLButtonElement).disabled).toBe(true);

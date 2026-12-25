@@ -1,4 +1,35 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Alert,
+  Button,
+  Card,
+  Col,
+  Empty,
+  Input,
+  Popconfirm,
+  Row,
+  Segmented,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  Tooltip,
+} from "antd";
+import type { ColumnsType } from "antd/es/table";
+import {
+  CheckCircle2,
+  Cpu,
+  Database,
+  Globe,
+  KeyRound,
+  Link2,
+  Palette,
+  RefreshCw,
+  Save,
+  ScrollText,
+  Trash2,
+  XCircle,
+} from "lucide-react";
 import type {
   AppLogEntry,
   AppSettings,
@@ -11,7 +42,6 @@ import type {
 } from "../types/telemetry";
 import { api, formatBytes } from "../api/bridge";
 import { useI18n } from "../i18n";
-import { IconRefresh, IconShield, IconTrash } from "./Icons";
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -62,6 +92,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClearAllLogs,
 }) => {
   const { t, lang } = useI18n();
+  const isZh = lang === "zh-CN";
   const [provider, setProvider] = useState<ProviderId>(settings.provider);
   const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
   const [model, setModel] = useState(settings.model);
@@ -74,9 +105,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [language, setLanguage] = useState<Language>(settings.language);
   const [connResult, setConnResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingConn, setTestingConn] = useState(false);
-
   const [logFilter, setLogFilter] = useState<"all" | "action" | "issues">("all");
-  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
 
   useEffect(() => {
     setProvider(settings.provider);
@@ -130,7 +159,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       language,
     });
     setApiKey("");
-    // Run real live connectivity check right after saving!
     setTestingConn(true);
     try {
       const res = await api.testAiConnection();
@@ -140,26 +168,85 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const levelStyle = (lvl: AppLogEntry["level"]): React.CSSProperties => {
-    if (lvl === "error") {
-      return { background: "var(--danger-bg)", color: "var(--danger-txt)", borderColor: "var(--danger-border)" };
-    }
-    if (lvl === "warn") {
-      return { background: "rgba(245, 158, 11, 0.14)", color: "var(--warn)" };
-    }
-    if (lvl === "action") {
-      return { background: "var(--ai-bg)", color: "var(--accent-ai)" };
-    }
-    return { background: "var(--surface-inset)", color: "var(--dim)" };
-  };
+  const logColumns: ColumnsType<AppLogEntry> = useMemo(
+    () => [
+      {
+        title: isZh ? "时间" : "Time",
+        dataIndex: "createdAtMs",
+        key: "time",
+        width: 118,
+        render: (ts: number) => (
+          <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+            {formatLogTime(ts)}
+          </span>
+        ),
+      },
+      {
+        title: isZh ? "级别" : "Level",
+        dataIndex: "level",
+        key: "level",
+        width: 78,
+        render: (lvl: AppLogEntry["level"]) => {
+          const color =
+            lvl === "error" ? "error" : lvl === "warn" ? "warning" : lvl === "action" ? "geekblue" : "default";
+          return (
+            <Tag color={color} className="mono" style={{ fontSize: 10, textTransform: "uppercase", marginInlineEnd: 0 }}>
+              {lvl}
+            </Tag>
+          );
+        },
+      },
+      {
+        title: isZh ? "分类" : "Category",
+        dataIndex: "category",
+        key: "category",
+        width: 92,
+        render: (cat: string) => (
+          <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>
+            {cat}
+          </span>
+        ),
+      },
+      {
+        title: isZh ? "事件详情" : "Event",
+        key: "msg",
+        render: (_, row) => (
+          <Tooltip title={row.detail || row.message} placement="topLeft">
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12, color: row.level === "error" ? "var(--danger-txt)" : "var(--txt)" }}>
+                {row.message}
+              </div>
+              {row.detail && (
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: 10.5,
+                    color: "var(--muted)",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {row.detail}
+                </div>
+              )}
+            </div>
+          </Tooltip>
+        ),
+      },
+    ],
+    [isZh]
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         {/* AI Model Presets & Keychain Config */}
-        <div className="surface-card">
-          <div style={{ fontSize: 15, fontWeight: 730, marginBottom: 4 }}>{t.settings.aiSectionTitle}</div>
-          <div style={{ fontSize: 12, color: "var(--dim)", marginBottom: 15 }}>{t.settings.aiSectionDesc}</div>
+        <Card
+          style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+          title={<Space size={7}><Cpu size={15} color="#6366f1" /> {t.settings.aiSectionTitle}</Space>}
+        >
+          <div style={{ fontSize: 12, color: "var(--dim)", marginBottom: 14 }}>{t.settings.aiSectionDesc}</div>
 
           <div className="prov-grid">
             {PROVIDER_ORDER.map((id) => (
@@ -176,376 +263,297 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             ))}
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "center", gap: 12, marginBottom: 12 }}>
-            <label style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.settings.baseUrl}</label>
-            <input
-              className="field-in mono"
-              data-testid="settings-base-url"
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="https://api.openai.com/v1"
-            />
-          </div>
+          <Row gutter={[12, 12]} align="middle">
+            <Col xs={24} sm={4}>
+              <Space size={5} style={{ fontSize: 12.5, color: "var(--dim)" }}>
+                <Link2 size={13} /> {t.settings.baseUrl}
+              </Space>
+            </Col>
+            <Col xs={24} sm={20}>
+              <Input
+                className="mono"
+                data-testid="settings-base-url"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="https://api-gateway.glm.ai/v1"
+              />
+            </Col>
 
-          <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "center", gap: 12, marginBottom: 12 }}>
-            <label style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.settings.apiKey}</label>
-            <input
-              className="field-in mono"
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              disabled={provider === "ollama"}
-              placeholder={
-                provider === "ollama"
-                  ? "Ollama (no key required)"
-                  : settings.hasApiKey
-                    ? "•••••••• (saved in OS Keychain)"
-                    : t.settings.apiKeyPlaceholder
-              }
-            />
-          </div>
+            <Col xs={24} sm={4}>
+              <Space size={5} style={{ fontSize: 12.5, color: "var(--dim)" }}>
+                <KeyRound size={13} /> {t.settings.apiKey}
+              </Space>
+            </Col>
+            <Col xs={24} sm={20}>
+              <Input.Password
+                className="mono"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                disabled={provider === "ollama"}
+                placeholder={
+                  provider === "ollama"
+                    ? "Ollama (no key required)"
+                    : settings.hasApiKey
+                      ? "•••••••• (saved in OS Keychain)"
+                      : t.settings.apiKeyPlaceholder
+                }
+              />
+            </Col>
 
-          <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", alignItems: "center", gap: 12 }}>
-            <label style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.settings.modelName}</label>
-            <input className="field-in mono" value={model} onChange={(e) => setModel(e.target.value)} placeholder="deepseek-reasoner" />
-          </div>
+            <Col xs={24} sm={4}>
+              <Space size={5} style={{ fontSize: 12.5, color: "var(--dim)" }}>
+                <Cpu size={13} /> {t.settings.modelName}
+              </Space>
+            </Col>
+            <Col xs={24} sm={20}>
+              <Input
+                className="mono"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="glm-5.4 / deepseek-reasoner"
+              />
+            </Col>
+          </Row>
 
           {connResult && (
-            <div
-              className="mono"
-              style={{
-                marginTop: 12,
-                padding: "8px 11px",
-                borderRadius: 9,
-                fontSize: 11.5,
-                background: connResult.ok ? "var(--ok-soft)" : "var(--danger-bg)",
-                border: `1px solid ${connResult.ok ? "rgba(34,197,94,0.35)" : "var(--danger-border)"}`,
-                color: connResult.ok ? "var(--ok)" : "var(--danger-txt)",
-              }}
+            <Alert
+              style={{ marginTop: 14 }}
+              type={connResult.ok ? "success" : "error"}
+              showIcon
+              icon={connResult.ok ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
+              message={<span className="mono">{connResult.message}</span>}
               data-testid="settings-conn-result"
-            >
-              {connResult.ok ? "✓ " : "✗ "}
-              {connResult.message}
-            </div>
+            />
           )}
-        </div>
+        </Card>
 
         {/* Auto-Snapshot & App Logs Retention Policy */}
-        <div className="surface-card" style={{ display: "flex", flexDirection: "column", gap: 13 }}>
-          <div>
-            <div style={{ fontSize: 14.5, fontWeight: 730, marginBottom: 3 }}>{t.settings.snapSectionTitle}</div>
+        <Card
+          style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+          title={<Space size={7}><Database size={15} color="#0ea5e9" /> {t.settings.snapSectionTitle}</Space>}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ fontSize: 12, color: "var(--dim)" }}>{t.settings.snapSectionDesc}</div>
-          </div>
 
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.snapshots.freqLabel}</span>
-              <div className="seg">
-                {[5, 15, 30, 60].map((m) => (
-                  <button
-                    type="button"
-                    key={m}
-                    className={`seg-btn ${autoMins === m ? "active" : ""}`}
-                    onClick={() => setAutoMins(m)}
-                  >
-                    {m >= 60 ? `1${t.snapshots.hour}` : `${m}${t.snapshots.minutes}`}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <Space size={16} wrap align="center">
+              <Space size={8}>
+                <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.snapshots.freqLabel}</span>
+                <Segmented
+                  size="small"
+                  value={autoMins}
+                  onChange={(v) => setAutoMins(Number(v))}
+                  options={[5, 15, 30, 60].map((m) => ({
+                    value: m,
+                    label: m >= 60 ? `1${t.snapshots.hour}` : `${m}${t.snapshots.minutes}`,
+                  }))}
+                />
+              </Space>
 
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.snapshots.retentionTitle}</span>
-              <div className="seg">
-                {[3, 7, 15, 30].map((d) => (
-                  <button
-                    type="button"
-                    key={d}
-                    className={`seg-btn ${maxDays === d ? "active" : ""}`}
-                    onClick={() => setMaxDays(d)}
-                  >
-                    {d}{t.snapshots.daysUnit}
-                  </button>
-                ))}
-              </div>
-            </div>
+              <Space size={8}>
+                <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.snapshots.retentionTitle}</span>
+                <Segmented
+                  size="small"
+                  value={maxDays}
+                  onChange={(v) => setMaxDays(Number(v))}
+                  options={[3, 7, 15, 30].map((d) => ({
+                    value: d,
+                    label: `${d}${t.snapshots.daysUnit}`,
+                  }))}
+                />
+              </Space>
 
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.snapshots.logRetentionTitle}</span>
-              <div className="seg">
-                {[3, 7, 15, 30].map((d) => (
-                  <button
-                    type="button"
-                    key={d}
-                    className={`seg-btn ${logMaxDays === d ? "active" : ""}`}
-                    onClick={() => setLogMaxDays(d)}
-                    data-testid={`log-retention-${d}`}
-                  >
-                    {d}{t.snapshots.daysUnit}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
+              <Space size={8}>
+                <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.snapshots.logRetentionTitle}</span>
+                <Segmented
+                  size="small"
+                  value={logMaxDays}
+                  onChange={(v) => setLogMaxDays(Number(v))}
+                  options={[3, 7, 15, 30].map((d) => ({
+                    value: d,
+                    label: `${d}${t.snapshots.daysUnit}`,
+                  }))}
+                />
+              </Space>
+            </Space>
 
-          <label style={{ fontSize: 12, color: "var(--dim)", display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-            <input type="checkbox" checked={autoSpikes} onChange={(e) => setAutoSpikes(e.target.checked)} />
-            {t.settings.spikeToggle}
-          </label>
+            <Space size={8} align="center">
+              <Switch size="small" checked={autoSpikes} onChange={(v) => setAutoSpikes(v)} />
+              <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.settings.spikeToggle}</span>
+            </Space>
 
-          <div
-            style={{
-              borderTop: "1px solid var(--line)",
-              paddingTop: 12,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 10,
-            }}
-          >
-            <span className="mono" style={{ fontSize: 12, color: "var(--dim)" }}>
-              {t.settings.cleanupNow}: <b style={{ color: "var(--txt)" }}>{snapshotStats.totalCount}</b> {t.snapshots.countUnit} ({formatBytes(snapshotStats.totalBytes, 1)})
-            </span>
-            <div style={{ display: "flex", gap: 8 }}>
-              <button type="button" className="btn sm" onClick={onCleanup7d} disabled={snapshotStats.totalCount === 0}>
-                <IconTrash size={12} /> {t.snapshots.clean7d}
-              </button>
-              <button type="button" className="btn danger sm" onClick={onClearAll} disabled={snapshotStats.totalCount === 0}>
-                <IconTrash size={12} /> {t.snapshots.clearAll}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Appearance (Light / Dark / System) & Language */}
-        <div className="surface-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ fontSize: 14.5, fontWeight: 730 }}>{t.settings.appearanceTitle}</div>
-
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 14 }}>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-              <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.settings.themeLabel}</span>
-              <div className="seg">
-                {(["system", "light", "dark"] as ThemePreference[]).map((mode) => (
-                  <button
-                    type="button"
-                    key={mode}
-                    className={`seg-btn ${theme === mode ? "active" : ""}`}
-                    onClick={() => setTheme(mode)}
-                    data-testid={`settings-theme-${mode}`}
-                  >
-                    {t.theme[mode]}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-              <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.settings.langLabel}</span>
-              <div className="seg">
-                <button
-                  type="button"
-                  className={`seg-btn ${language === "zh-CN" ? "active" : ""}`}
-                  onClick={() => setLanguage("zh-CN")}
+            <div
+              style={{
+                paddingTop: 12,
+                borderTop: "1px solid var(--line)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 10,
+              }}
+            >
+              <span className="mono" style={{ fontSize: 12, color: "var(--dim)" }}>
+                {t.settings.cleanupNow}: <b style={{ color: "var(--txt)" }}>{snapshotStats.totalCount}</b>{" "}
+                {t.snapshots.countUnit} ({formatBytes(snapshotStats.totalBytes, 1)})
+              </span>
+              <Space size={8}>
+                <Button size="small" icon={<Trash2 size={12} />} onClick={onCleanup7d} disabled={snapshotStats.totalCount === 0}>
+                  {t.snapshots.clean7d}
+                </Button>
+                <Popconfirm
+                  title={isZh ? `清空全部 ${snapshotStats.totalCount} 条快照？` : `Clear all ${snapshotStats.totalCount} snapshots?`}
+                  okText={t.snapshots.confirmClearAll}
+                  cancelText={t.snapshots.cancel}
+                  okButtonProps={{ danger: true }}
+                  onConfirm={onClearAll}
+                  disabled={snapshotStats.totalCount === 0}
                 >
-                  简体中文
-                </button>
-                <button
-                  type="button"
-                  className={`seg-btn ${language === "en-US" ? "active" : ""}`}
-                  onClick={() => setLanguage("en-US")}
-                >
-                  English
-                </button>
-              </div>
+                  <Button size="small" danger icon={<Trash2 size={12} />} disabled={snapshotStats.totalCount === 0}>
+                    {t.snapshots.clearAll}
+                  </Button>
+                </Popconfirm>
+              </Space>
             </div>
           </div>
+        </Card>
 
-          <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>
-            {t.detail.osLabel}: {osLabel} · {t.detail.tempSourceLabel}: {tempSource}
+        {/* Appearance & Language */}
+        <Card
+          style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+          title={<Space size={7}><Palette size={15} color="#a855f7" /> {t.settings.appearanceTitle}</Space>}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <Space size={20} wrap>
+              <Space size={8}>
+                <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.settings.themeLabel}</span>
+                <Segmented
+                  size="small"
+                  value={theme}
+                  onChange={(v) => setTheme(v as ThemePreference)}
+                  options={(["system", "light", "dark"] as ThemePreference[]).map((mode) => ({
+                    value: mode,
+                    label: t.theme[mode],
+                  }))}
+                />
+              </Space>
+
+              <Space size={8}>
+                <Globe size={13} color="var(--dim)" />
+                <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{t.settings.langLabel}</span>
+                <Segmented
+                  size="small"
+                  value={language}
+                  onChange={(v) => setLanguage(v as Language)}
+                  options={[
+                    { value: "zh-CN", label: "简体中文" },
+                    { value: "en-US", label: "English" },
+                  ]}
+                />
+              </Space>
+            </Space>
+
+            <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>
+              {t.detail.osLabel}: {osLabel} · {t.detail.tempSourceLabel}: {tempSource}
+            </div>
           </div>
-        </div>
+        </Card>
 
-        {/* Save & Test Connectivity Footer */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 12 }}>
-          <button type="submit" className="btn ai" disabled={testingConn} data-testid="settings-save-btn">
-            <IconShield size={13} /> {testingConn ? (lang === "zh-CN" ? "测试连通中..." : "Testing...") : t.settings.saveTest}
-          </button>
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <Button type="primary" htmlType="submit" loading={testingConn} icon={<Save size={14} />} data-testid="settings-save-btn">
+            {testingConn ? (isZh ? "保存并测试连通..." : "Saving & Testing...") : t.settings.saveTest}
+          </Button>
         </div>
       </form>
 
-      {/* App Self-Diagnostics & Click/Error Log Viewer */}
-      <div className="surface-card" style={{ display: "flex", flexDirection: "column", gap: 12 }} data-testid="app-logs-panel">
-        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-          <div>
-            <div style={{ fontSize: 14.5, fontWeight: 730, marginBottom: 3 }}>{t.settings.logsTitle}</div>
-            <div style={{ fontSize: 12, color: "var(--dim)" }}>{t.settings.logsDesc}</div>
-          </div>
-          <div className="mono" style={{ fontSize: 11.5, color: "var(--dim)", display: "flex", gap: 10, alignItems: "center" }}>
-            <span>
-              {logStats.totalCount} {t.snapshots.countUnit} ({formatBytes(logStats.totalBytes, 1)})
-            </span>
+      {/* App Self-Diagnostics & Click/Error Log Table */}
+      <Card
+        style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+        data-testid="app-logs-panel"
+        title={
+          <Space size={8} wrap>
+            <ScrollText size={15} color="#6366f1" />
+            <span>{t.settings.logsTitle}</span>
+            <Tag className="mono" style={{ marginInlineEnd: 0 }}>
+              {logStats.totalCount} ({formatBytes(logStats.totalBytes, 1)})
+            </Tag>
             {logStats.errorCount > 0 && (
-              <span style={{ color: "var(--danger-txt)", fontWeight: 650 }}>
+              <Tag color="error" className="mono" style={{ marginInlineEnd: 0 }}>
                 {logStats.errorCount} {t.settings.logsErrorsUnit}
-              </span>
+              </Tag>
             )}
             {logStats.warnCount > 0 && (
-              <span style={{ color: "var(--warn)", fontWeight: 650 }}>
+              <Tag color="warning" className="mono" style={{ marginInlineEnd: 0 }}>
                 {logStats.warnCount} {t.settings.logsWarnsUnit}
-              </span>
+              </Tag>
             )}
-          </div>
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-          <div className="seg">
-            <button
-              type="button"
-              className={`seg-btn ${logFilter === "all" ? "active" : ""}`}
-              onClick={() => {
-                setLogFilter("all");
-                void onRefreshLogs(null);
+          </Space>
+        }
+        extra={
+          <Space size={8} wrap>
+            <Segmented
+              size="small"
+              value={logFilter}
+              onChange={(v) => {
+                const next = v as "all" | "action" | "issues";
+                setLogFilter(next);
+                void onRefreshLogs(next === "all" ? null : next);
               }}
-              data-testid="logs-filter-all"
-            >
-              {t.settings.logsFilterAll}
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${logFilter === "action" ? "active" : ""}`}
-              onClick={() => {
-                setLogFilter("action");
-                void onRefreshLogs("action");
-              }}
-              data-testid="logs-filter-action"
-            >
-              {t.settings.logsFilterAction}
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${logFilter === "issues" ? "active" : ""}`}
-              onClick={() => {
-                setLogFilter("issues");
-                void onRefreshLogs("issues");
-              }}
-              data-testid="logs-filter-issues"
-            >
-              {t.settings.logsFilterIssues}
-            </button>
-          </div>
-
-          <div style={{ display: "flex", gap: 7, alignItems: "center" }}>
-            <button
-              type="button"
-              className="btn sm"
+              options={[
+                { value: "all", label: t.settings.logsFilterAll },
+                { value: "action", label: t.settings.logsFilterAction },
+                { value: "issues", label: t.settings.logsFilterIssues },
+              ]}
+            />
+            <Button
+              size="small"
+              icon={<RefreshCw size={12} />}
               onClick={() => void onRefreshLogs(logFilter === "all" ? null : logFilter)}
             >
-              <IconRefresh size={11} /> {t.settings.logsRefresh}
-            </button>
-            <button
-              type="button"
-              className="btn sm"
+              {t.settings.logsRefresh}
+            </Button>
+            <Button
+              size="small"
+              icon={<Trash2 size={12} />}
               onClick={onCleanupLogs7d}
               disabled={logStats.totalCount === 0}
               data-testid="logs-cleanup-7d-btn"
             >
-              <IconTrash size={11} /> {t.settings.logsClean7d}
-            </button>
-            {confirmClearLogs ? (
-              <div style={{ display: "inline-flex", gap: 5 }}>
-                <button
-                  type="button"
-                  className="btn danger sm"
-                  onClick={async () => {
-                    await onClearAllLogs();
-                    setConfirmClearLogs(false);
-                  }}
-                  data-testid="logs-confirm-clear-btn"
-                >
-                  {t.settings.logsConfirmClear}
-                </button>
-                <button type="button" className="btn sm" onClick={() => setConfirmClearLogs(false)}>
-                  {t.snapshots.cancel}
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="btn danger sm"
-                onClick={() => setConfirmClearLogs(true)}
+              {t.settings.logsClean7d}
+            </Button>
+            <Popconfirm
+              title={isZh ? `确认清空全部 ${logStats.totalCount} 条日志？` : `Clear all ${logStats.totalCount} logs?`}
+              okText={t.settings.logsConfirmClear}
+              cancelText={t.snapshots.cancel}
+              okButtonProps={{ danger: true }}
+              onConfirm={() => onClearAllLogs()}
+              disabled={logStats.totalCount === 0}
+            >
+              <Button
+                size="small"
+                danger
+                icon={<Trash2 size={12} />}
                 disabled={logStats.totalCount === 0}
                 data-testid="logs-clear-all-btn"
               >
-                <IconTrash size={11} /> {t.settings.logsClearAll}
-              </button>
-            )}
-          </div>
+                {t.settings.logsClearAll}
+              </Button>
+            </Popconfirm>
+          </Space>
+        }
+      >
+        <div style={{ fontSize: 12, color: "var(--dim)", marginBottom: 12 }}>{t.settings.logsDesc}</div>
+        <div data-testid="app-logs-list">
+          <Table<AppLogEntry>
+            rowKey="id"
+            size="small"
+            columns={logColumns}
+            dataSource={logs.slice(0, 150)}
+            pagination={{ pageSize: 12, hideOnSinglePage: true, size: "small" }}
+            scroll={{ x: 600 }}
+            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t.settings.logsEmpty} /> }}
+          />
         </div>
-
-        <div
-          style={{
-            border: "1px solid var(--line)",
-            borderRadius: 10,
-            background: "var(--surface-inset)",
-            maxHeight: 280,
-            overflowY: "auto",
-            padding: logs.length ? "6px 8px" : "22px 12px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 5,
-          }}
-          data-testid="app-logs-list"
-        >
-          {logs.length === 0 ? (
-            <div style={{ textAlign: "center", fontSize: 12, color: "var(--muted)" }}>{t.settings.logsEmpty}</div>
-          ) : (
-            logs.slice(0, 120).map((entry) => (
-              <div
-                key={entry.id}
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "104px 58px 72px 1fr",
-                  gap: 8,
-                  alignItems: "baseline",
-                  fontSize: 11.5,
-                  padding: "5px 7px",
-                  borderRadius: 7,
-                  background: entry.level === "error" ? "var(--danger-bg)" : "transparent",
-                }}
-              >
-                <span className="mono" style={{ color: "var(--muted)", fontSize: 10.5 }}>
-                  {formatLogTime(entry.createdAtMs)}
-                </span>
-                <span
-                  className="tag mono"
-                  style={{
-                    fontSize: 9.5,
-                    justifyContent: "center",
-                    textTransform: "uppercase",
-                    ...levelStyle(entry.level),
-                  }}
-                >
-                  {entry.level}
-                </span>
-                <span className="mono" style={{ color: "var(--dim)", fontSize: 10.5 }}>
-                  {entry.category}
-                </span>
-                <div style={{ minWidth: 0, wordBreak: "break-word" }}>
-                  <div style={{ color: entry.level === "error" ? "var(--danger-txt)" : "var(--txt)" }}>
-                    {entry.message}
-                  </div>
-                  {entry.detail && (
-                    <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 2 }}>
-                      {entry.detail}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
+      </Card>
     </div>
   );
 };

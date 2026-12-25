@@ -175,6 +175,28 @@ pub fn terminate_pid(pid: u32, _force: bool) -> ActionOutcome {
     }
 }
 
+pub fn reveal_path(path: &str) -> ActionOutcome {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || !std::path::Path::new(trimmed).exists() {
+        return ActionOutcome {
+            ok: false,
+            message: "Executable path not found".into(),
+        };
+    }
+    let ok = std::process::Command::new("explorer")
+        .arg(format!("/select,{trimmed}"))
+        .spawn()
+        .is_ok();
+    ActionOutcome {
+        ok,
+        message: if ok {
+            format!("Revealed in File Explorer: {trimmed}")
+        } else {
+            "Failed to open Explorer".into()
+        },
+    }
+}
+
 pub fn refresh_sys(sys: &mut System, disks: &mut Disks, components: &mut Components) {
     sys.refresh_memory();
     sys.refresh_cpu_usage();

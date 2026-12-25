@@ -1,7 +1,20 @@
+use crate::engine::aggregator::aggregate_processes;
 use crate::models::{AllocationSlice, MacroTelemetry};
 use crate::platform::RawSystemSample;
-use crate::engine::aggregator::aggregate_processes;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+
+static MACRO_TREND_RING: OnceLock<Mutex<VecDeque<u8>>> = OnceLock::new();
+
+fn push_macro_trend(score: u8) -> Vec<u8> {
+    let lock = MACRO_TREND_RING.get_or_init(|| Mutex::new(VecDeque::with_capacity(64)));
+    let mut ring = lock.lock().unwrap();
+    ring.push_back(score);
+    while ring.len() > 60 {
+        ring.pop_front();
+    }
+    ring.iter().copied().collect()
+}
 
 const PALETTE: &[&str] = &[
     "#ef4444",
@@ -18,12 +31,12 @@ pub fn score_macro_sample(
     marathon_secs: u64,
     history: &mut HashMap<String, Vec<u8>>,
 ) -> MacroTelemetry {
-    let mut apps = aggregate_processes(&sample.processes, marathon_secs);
+    let mut apps = aggregate_processes(&sample.processes, marathon_secs, sample.memory_total_bytes);
     for app in &mut apps {
         let entry = history.entry(app.id.clone()).or_default();
         entry.push(app.score);
-        if entry.len() > 24 {
-            let excess = entry.len() - 24;
+        if entry.len() > 36 {
+            let excess = entry.len() - 36;
             entry.drain(0..excess);
         }
         app.trend = entry.clone();
@@ -129,6 +142,8 @@ pub fn score_macro_sample(
         )
     };
 
+    let macro_trend = push_macro_trend(macro_score);
+
     MacroTelemetry {
         timestamp_ms: sample.timestamp_ms,
         macro_score,
@@ -147,6 +162,7 @@ pub fn score_macro_sample(
         summary_en,
         allocations,
         total_app_count: apps.len(),
+        macro_trend,
         apps,
         capabilities: sample.capabilities.clone(),
     }

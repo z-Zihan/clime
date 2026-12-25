@@ -1,5 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api } from "./api/bridge";
+import { Button as AntButton, Card, Col, ConfigProvider, Row, Space, Statistic, Tag, Tooltip, theme as antdTheme } from "antd";
+import {
+  Activity,
+  Clock,
+  Cpu,
+  Flame,
+  HardDrive,
+  Languages,
+  MemoryStick,
+  Minimize2,
+  Moon,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+} from "lucide-react";
+import { api, formatBytes } from "./api/bridge";
 import { I18nProvider, useI18n } from "./i18n";
 import type {
   AiDiagnosisResponse,
@@ -16,27 +31,13 @@ import type {
   SnapshotStats,
   ThemePreference,
 } from "./types/telemetry";
-import { formatBytes } from "./api/bridge";
 import { GaugeRing, severityColor, TrendSparkline } from "./components/GaugeRing";
 import { MinimalPopover } from "./components/MinimalPopover";
 import { AppInspector } from "./components/AppInspector";
 import { SnapshotTimeline } from "./components/SnapshotTimeline";
 import { AiDiagnosticsView } from "./components/AiDiagnosticsView";
 import { SettingsView } from "./components/SettingsView";
-import {
-  IconActivity,
-  IconClock,
-  IconCpu,
-  IconDisk,
-  IconMemory,
-  IconMoon,
-  IconSliders,
-  IconSpark,
-  IconSun,
-  IconThermo,
-  IconUpRight,
-  SentinelLogo,
-} from "./components/Icons";
+import { SentinelLogo } from "./components/Icons";
 
 function resolveTheme(pref: ThemePreference): ResolvedTheme {
   if (pref === "light" || pref === "dark") return pref;
@@ -103,13 +104,14 @@ const SentinelAppInner: React.FC<{
   onResumeFamily,
   onTerminatePid,
 }) => {
-  const { lang, setLang } = useI18n();
+  const { lang, setLang, t } = useI18n();
+  const isZh = lang === "zh-CN";
   const [uiTheme, setUiTheme] = useState<ThemePreference>(settings.theme);
   const [uiLang, setUiLang] = useState<Language>(settings.language);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const { t } = useI18n();
   const resolvedTheme = resolveTheme(uiTheme);
+  const isDark = resolvedTheme === "dark";
 
   useEffect(() => {
     setUiTheme(settings.theme);
@@ -125,9 +127,18 @@ const SentinelAppInner: React.FC<{
 
   useEffect(() => {
     if (!toastMsg) return;
-    const id = setTimeout(() => setToastMsg(null), 2800);
+    const id = setTimeout(() => setToastMsg(null), 3000);
     return () => clearTimeout(id);
   }, [toastMsg]);
+
+  // Automatically run real AI diagnosis when entering the AI Diagnostics tab with no result yet
+  const autoRanAiRef = useRef(false);
+  useEffect(() => {
+    if (detailTab === "ai" && !diagnosis && !aiLoading && !autoRanAiRef.current) {
+      autoRanAiRef.current = true;
+      void onRunDiagnosis({ focusAppId: selectedAppId || null });
+    }
+  }, [detailTab, diagnosis, aiLoading, onRunDiagnosis, selectedAppId]);
 
   const showToast = (m: string) => setToastMsg(m);
 
@@ -180,7 +191,6 @@ const SentinelAppInner: React.FC<{
     if (appId) onSelectAppId(appId);
     onChangeDetailTab(tab);
     if (isPopoverWindow && api.isNativeDesktop()) {
-      // Native macOS / Windows: dismiss menu-bar popover and bring up the real Detail Application window
       await api.openDetailWindow(tab, appId ?? null);
     } else {
       onChangeMode("detail");
@@ -204,29 +214,9 @@ const SentinelAppInner: React.FC<{
     await onSaveSettings({ ...settings, apiKey: null, maxRetentionDays: days });
   };
 
-  const renderQuickControls = () => (
-    <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-      <button
-        className="btn sm"
-        onClick={() => handleUpdateLang(lang === "zh-CN" ? "en-US" : "zh-CN")}
-        data-testid="toolbar-lang-btn"
-      >
-        {lang === "zh-CN" ? "EN" : "中文"}
-      </button>
-      <button
-        className="btn sm"
-        onClick={() => handleUpdateTheme(resolvedTheme === "dark" ? "light" : "dark")}
-        title={resolvedTheme === "dark" ? t.theme.switchToLight : t.theme.switchToDark}
-        data-testid="toolbar-theme-btn"
-      >
-        {resolvedTheme === "dark" ? <IconSun size={13} /> : <IconMoon size={13} />}
-      </button>
-    </div>
-  );
-
   // =========================================================================
   // NATIVE MENUBAR POPOVER WINDOW (?window=popover inside Tauri desktop):
-  // Pure transparent drop-down anchored right under the clicked Menu Bar icon!
+  // Ultra-lightweight, zero AntD JS overhead, instant Retina NSPanel pop-up!
   // =========================================================================
   if (isPopoverWindow && api.isNativeDesktop()) {
     return (
@@ -245,6 +235,10 @@ const SentinelAppInner: React.FC<{
   }
 
   const scCol = severityColor(telemetry.macroScore);
+  const macroPoints =
+    telemetry.macroTrend && telemetry.macroTrend.length > 0
+      ? telemetry.macroTrend
+      : [telemetry.macroScore];
 
   // Browser preview minimal mode (when not running inside Tauri native popover window)
   if (mode === "minimal") {
@@ -258,13 +252,12 @@ const SentinelAppInner: React.FC<{
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <div className="seg">
               <button className="seg-btn active" data-testid="switch-minimal-btn">
-                {lang === "zh-CN" ? "简洁模式" : "Minimal"}
+                {isZh ? "简洁模式" : "Minimal"}
               </button>
               <button className="seg-btn" onClick={() => onChangeMode("detail")} data-testid="switch-detail-btn">
-                {lang === "zh-CN" ? "详细模式" : "Detail Mode"}
+                {isZh ? "详细模式" : "Detail Mode"}
               </button>
             </div>
-            {renderQuickControls()}
           </div>
         </div>
 
@@ -284,300 +277,380 @@ const SentinelAppInner: React.FC<{
   }
 
   // =========================================================================
-  // FULL DETAIL COCKPIT WINDOW (?window=main, 1180x800 resizable)
+  // FULL DETAIL COCKPIT WINDOW (?window=main, native resizable Ant Design 6 app)
   // =========================================================================
   return (
-    <div className="cockpit-frame" data-testid="detail-cockpit">
-      <header className="cockpit-toolbar">
-        <div className="brand-inline">
-          <SentinelLogo size={22} />
-          <span>{t.appName}</span>
-        </div>
+    <ConfigProvider
+      theme={{
+        algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+        token: {
+          borderRadius: 12,
+          colorPrimary: "#6366f1",
+          colorBgContainer: isDark ? "#151a25" : "#ffffff",
+          colorBgElevated: isDark ? "#1b2230" : "#ffffff",
+          fontFamily: "var(--font-sans)",
+        },
+      }}
+    >
+      <div className="cockpit-frame" data-testid="detail-cockpit">
+        <header className="cockpit-toolbar">
+          <div className="brand-inline">
+            <SentinelLogo size={24} />
+            <span>{t.appName}</span>
+            <Tag
+              color={telemetry.macroScore >= 75 ? "error" : telemetry.macroScore >= 50 ? "warning" : "success"}
+              className="mono"
+              style={{ marginInlineStart: 4, marginInlineEnd: 0, fontWeight: 700 }}
+            >
+              {telemetry.macroScore} ·{" "}
+              {telemetry.tempC !== null ? `${Math.round(telemetry.tempC)}°C` : telemetry.thermalState}
+            </Tag>
+          </div>
 
-        <nav className="win-tabs">
-          <button
-            className={`win-tab ${detailTab === "macro" ? "active" : ""}`}
-            onClick={() => {
-              logClick("switch_tab", "macro");
-              onChangeDetailTab("macro");
-            }}
-          >
-            <IconActivity size={13} /> {t.tabs.macro}
-          </button>
-          <button
-            className={`win-tab ${detailTab === "snapshots" ? "active" : ""}`}
-            onClick={() => {
-              logClick("switch_tab", "snapshots");
-              onChangeDetailTab("snapshots");
-            }}
-          >
-            <IconClock size={13} /> {t.tabs.snapshots}
-          </button>
-          <button
-            className={`win-tab ${detailTab === "ai" ? "active" : ""}`}
-            onClick={() => {
-              logClick("switch_tab", "ai");
-              onChangeDetailTab("ai");
-            }}
-          >
-            <IconSpark size={13} /> {t.tabs.ai}
-          </button>
-          <button
-            className={`win-tab ${detailTab === "settings" ? "active" : ""}`}
-            onClick={() => {
-              logClick("switch_tab", "settings");
-              onChangeDetailTab("settings");
-            }}
-          >
-            <IconSliders size={13} /> {t.tabs.settings}
-            {logStats.errorCount > 0 && (
-              <span
-                className="mono"
-                style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  padding: "0 5px",
-                  borderRadius: 99,
-                  background: "var(--danger-bg)",
-                  color: "var(--danger-txt)",
-                  border: "1px solid var(--danger-border)",
-                }}
-              >
-                {logStats.errorCount}
-              </span>
-            )}
-          </button>
-        </nav>
-
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-          <span className="mono" style={{ fontSize: 11.5, color: scCol, fontWeight: 700 }}>
-            {telemetry.macroScore} · {telemetry.tempC !== null ? `${Math.round(telemetry.tempC)}°C` : telemetry.thermalState}
-          </span>
-          <button
-            className="btn sm"
-            onClick={handleCollapseToMinimal}
-            data-testid="switch-minimal-btn"
-            title="Collapse to menu bar / 收起到菜单栏"
-          >
-            <IconUpRight size={11} style={{ transform: "rotate(90deg)" }} />
-            {lang === "zh-CN" ? "收起到菜单栏" : "Menu Bar"}
-          </button>
-          {renderQuickControls()}
-        </div>
-      </header>
-
-      <main className="cockpit-body">
-        {detailTab === "macro" && (
-          <>
-            <div className="surface-card">
-              <div className="macro-grid">
-                <GaugeRing score={telemetry.macroScore} size={114} label={t.detail.scoreSubtitle} />
-                <div>
-                  <div style={{ fontSize: 17, fontWeight: 740, marginBottom: 4 }}>
-                    {lang === "zh-CN" ? telemetry.summaryZh : telemetry.summaryEn}
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--dim)", marginBottom: 11 }}>
-                    {t.detail.headroomLabel}{" "}
-                    <b className="mono" style={{ color: "var(--ok)" }}>
-                      {telemetry.headroomPct}%
-                    </b>{" "}
-                    · {t.detail.autoFreqLabel}:{" "}
-                    <b className="mono">{settings.autoSnapshotMinutes}m</b> ·{" "}
-                    <b className="mono">
-                      {settings.maxRetentionDays} {t.snapshots.daysUnit}
-                    </b>
-                  </div>
-                  <div className="stacked-track" style={{ height: 9, marginBottom: 9 }}>
-                    {telemetry.allocations.map((seg, i) => (
-                      <div key={`${seg.name}-${i}`} style={{ width: `${seg.pct}%`, background: seg.color }} />
-                    ))}
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 14, fontSize: 11.5, color: "var(--dim)" }}>
-                    {telemetry.allocations.map((seg, i) => (
-                      <span key={`${seg.name}-${i}`} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                        <i style={{ width: 7, height: 7, borderRadius: 2, background: seg.color, display: "inline-block" }} />
-                        {seg.name} <b className="mono" style={{ color: "var(--txt)" }}>{seg.pct}%</b>
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="kpi-4 mono">
-              <div className="kpi-tile">
-                <div style={{ fontSize: 11, color: "var(--muted)", display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                  <span>{t.detail.cpuTile}</span>
-                  <IconCpu size={13} />
-                </div>
-                <div style={{ fontSize: 20, fontWeight: 760 }}>{Math.round(telemetry.cpuTotalPct)}%</div>
-                <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 4 }}>{t.detail.cpuSub}</div>
-              </div>
-
-              <div className="kpi-tile">
-                <div style={{ fontSize: 11, color: "var(--muted)", display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                  <span>{t.detail.thermalTile}</span>
-                  <IconThermo size={13} />
-                </div>
-                <div style={{ fontSize: 20, fontWeight: 760, color: scCol }}>
-                  {telemetry.tempC !== null ? `${telemetry.tempC.toFixed(1)}°C` : telemetry.thermalState}
-                </div>
-                <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 4 }}>
-                  ~{telemetry.wattsEst}W · {telemetry.thermalState}
-                </div>
-              </div>
-
-              <div className="kpi-tile">
-                <div style={{ fontSize: 11, color: "var(--muted)", display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                  <span>{t.detail.memTile}</span>
-                  <IconMemory size={13} />
-                </div>
-                <div style={{ fontSize: 20, fontWeight: 760, color: "var(--mem)" }}>{telemetry.memoryPressurePct}%</div>
-                <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 4 }}>
-                  {t.detail.swapLabel} {formatBytes(telemetry.swapUsedBytes, 1)}
-                </div>
-              </div>
-
-              <div className="kpi-tile">
-                <div style={{ fontSize: 11, color: "var(--muted)", display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                  <span>{t.detail.diskTile}</span>
-                  <IconDisk size={13} />
-                </div>
-                <div style={{ fontSize: 20, fontWeight: 760 }}>{formatBytes(telemetry.diskIoBytesPerSec, 1)}/s</div>
-                <div style={{ fontSize: 11, color: "var(--dim)", marginTop: 4 }}>{t.detail.diskSub}</div>
-              </div>
-            </div>
-
-            <div className="surface-card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, fontSize: 12.5 }}>
-                <strong>{t.detail.trendTitle}</strong>
-                <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-                  {telemetry.capabilities.os} / {telemetry.capabilities.arch} · {telemetry.capabilities.tempSource}
-                </span>
-              </div>
-              <TrendSparkline
-                points={[18, 22, 26, 34, 48, 60, 68, 76, 74, 81, telemetry.macroScore]}
-                color={scCol}
-                height={82}
-              />
-            </div>
-
-            <AppInspector
-              telemetry={telemetry}
-              selectedAppId={selectedAppId}
-              onSelectApp={onSelectAppId}
-              onPauseFamily={async (id) => {
-                await onPauseFamily(id);
-                showToast(t.toast.paused);
+          <nav className="win-tabs" aria-label="Main Navigation">
+            <button
+              className={`win-tab ${detailTab === "macro" ? "active" : ""}`}
+              onClick={() => {
+                logClick("switch_tab", "macro");
+                onChangeDetailTab("macro");
               }}
-              onResumeFamily={async (id) => {
-                await onResumeFamily(id);
-                showToast(t.toast.resumed);
+              data-testid="nav-tab-macro"
+            >
+              <Activity size={14} /> {t.tabs.macro}
+            </button>
+            <button
+              className={`win-tab ${detailTab === "snapshots" ? "active" : ""}`}
+              onClick={() => {
+                logClick("switch_tab", "snapshots");
+                onChangeDetailTab("snapshots");
               }}
-              onRestartFamily={async (_id, pid) => {
-                await onTerminatePid(pid);
-                showToast(t.toast.terminated);
-              }}
-              onTerminatePid={async (pid) => {
-                await onTerminatePid(pid);
-                showToast(t.toast.terminated);
-              }}
-              onAskAiAboutApp={async (familyId) => {
+              data-testid="nav-tab-snapshots"
+            >
+              <Clock size={14} /> {t.tabs.snapshots}
+            </button>
+            <button
+              className={`win-tab ${detailTab === "ai" ? "active" : ""}`}
+              onClick={() => {
+                logClick("switch_tab", "ai");
                 onChangeDetailTab("ai");
-                await onRunDiagnosis({ focusAppId: familyId });
+              }}
+              data-testid="nav-tab-ai"
+            >
+              <Sparkles size={14} /> {t.tabs.ai}
+            </button>
+            <button
+              className={`win-tab ${detailTab === "settings" ? "active" : ""}`}
+              onClick={() => {
+                logClick("switch_tab", "settings");
+                onChangeDetailTab("settings");
+              }}
+              data-testid="nav-tab-settings"
+            >
+              <SlidersHorizontal size={14} /> {t.tabs.settings}
+              {logStats.errorCount > 0 && (
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    padding: "0 5px",
+                    borderRadius: 99,
+                    background: "var(--danger-bg)",
+                    color: "var(--danger-txt)",
+                    border: "1px solid var(--danger-border)",
+                  }}
+                >
+                  {logStats.errorCount}
+                </span>
+              )}
+            </button>
+          </nav>
+
+          <Space size={6} wrap>
+            <AntButton
+              size="small"
+              icon={<Minimize2 size={12} />}
+              onClick={handleCollapseToMinimal}
+              data-testid="switch-minimal-btn"
+            >
+              {isZh ? "收起到菜单栏" : "Menu Bar"}
+            </AntButton>
+            <AntButton
+              size="small"
+              icon={<Languages size={13} />}
+              onClick={() => handleUpdateLang(lang === "zh-CN" ? "en-US" : "zh-CN")}
+              data-testid="toolbar-lang-btn"
+            >
+              {lang === "zh-CN" ? "EN" : "中文"}
+            </AntButton>
+            <AntButton
+              size="small"
+              icon={isDark ? <Sun size={13} /> : <Moon size={13} />}
+              onClick={() => handleUpdateTheme(isDark ? "light" : "dark")}
+              title={isDark ? t.theme.switchToLight : t.theme.switchToDark}
+              data-testid="toolbar-theme-btn"
+            />
+          </Space>
+        </header>
+
+        <main className="cockpit-body">
+          {detailTab === "macro" && (
+            <>
+              {/* Macro Pressure Hero Card */}
+              <Card style={{ background: "var(--surface)", borderColor: "var(--line)" }}>
+                <div className="macro-grid">
+                  <GaugeRing score={telemetry.macroScore} size={116} label={t.detail.scoreSubtitle} />
+                  <div>
+                    <Space size={8} wrap style={{ marginBottom: 6 }}>
+                      <span style={{ fontSize: 17, fontWeight: 740 }}>
+                        {isZh ? telemetry.summaryZh : telemetry.summaryEn}
+                      </span>
+                      <Tag color="success" className="mono" style={{ marginInlineEnd: 0 }}>
+                        {t.detail.headroomLabel} {telemetry.headroomPct}%
+                      </Tag>
+                    </Space>
+
+                    <div style={{ fontSize: 12, color: "var(--dim)", marginBottom: 10 }}>
+                      {t.detail.autoFreqLabel}:{" "}
+                      <b className="mono">{settings.autoSnapshotMinutes}m</b> · {isZh ? "快照留存" : "Snapshot TTL"}{" "}
+                      <b className="mono">
+                        {settings.maxRetentionDays} {t.snapshots.daysUnit}
+                      </b>{" "}
+                      · {t.snapshots.logRetentionTitle}{" "}
+                      <b className="mono">
+                        {settings.logMaxRetentionDays ?? 7} {t.snapshots.daysUnit}
+                      </b>
+                    </div>
+
+                    {/* Interactive 100% Resource Allocation Bar */}
+                    <div className="stacked-track" style={{ height: 10, marginBottom: 10 }}>
+                      {telemetry.allocations.map((seg, i) => (
+                        <Tooltip key={`${seg.name}-${i}`} title={`${seg.name}: ${seg.pct}%`}>
+                          <div
+                            style={{
+                              width: `${seg.pct}%`,
+                              background: seg.color,
+                              height: "100%",
+                              cursor: seg.familyId ? "pointer" : "default",
+                            }}
+                            onClick={() => {
+                              if (seg.familyId) onSelectAppId(seg.familyId);
+                            }}
+                          />
+                        </Tooltip>
+                      ))}
+                    </div>
+
+                    <Space size={14} wrap style={{ fontSize: 12, color: "var(--dim)" }}>
+                      {telemetry.allocations.map((seg, i) => (
+                        <span key={`${seg.name}-${i}`} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                          <i style={{ width: 8, height: 8, borderRadius: 2.5, background: seg.color, display: "inline-block" }} />
+                          {seg.name}{" "}
+                          <b className="mono" style={{ color: "var(--txt)" }}>
+                            {seg.pct}%
+                          </b>
+                        </span>
+                      ))}
+                    </Space>
+                  </div>
+                </div>
+              </Card>
+
+              {/* 4 Real System KPI Stat Cards */}
+              <Row gutter={[12, 12]}>
+                <Col xs={12} md={6}>
+                  <Card size="small" style={{ background: "var(--surface)", borderColor: "var(--line)" }}>
+                    <Statistic
+                      title={<Space size={6}><Cpu size={13} /> {t.detail.cpuTile}</Space>}
+                      value={Math.round(telemetry.cpuTotalPct)}
+                      suffix="%"
+                      styles={{ content: { fontSize: 22, fontFamily: "var(--font-mono)" } }}
+                    />
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>{t.detail.cpuSub}</div>
+                  </Card>
+                </Col>
+
+                <Col xs={12} md={6}>
+                  <Card size="small" style={{ background: "var(--surface)", borderColor: "var(--line)" }}>
+                    <Statistic
+                      title={<Space size={6}><Flame size={13} color={scCol} /> {t.detail.thermalTile}</Space>}
+                      value={telemetry.tempC !== null ? `${telemetry.tempC.toFixed(1)}°C` : telemetry.thermalState}
+                      styles={{ content: { fontSize: 22, fontFamily: "var(--font-mono)", color: scCol } }}
+                    />
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                      ~{telemetry.wattsEst}W · {telemetry.thermalState}
+                    </div>
+                  </Card>
+                </Col>
+
+                <Col xs={12} md={6}>
+                  <Card size="small" style={{ background: "var(--surface)", borderColor: "var(--line)" }}>
+                    <Statistic
+                      title={<Space size={6}><MemoryStick size={13} color="var(--mem)" /> {t.detail.memTile}</Space>}
+                      value={telemetry.memoryPressurePct}
+                      suffix="%"
+                      styles={{ content: { fontSize: 22, fontFamily: "var(--font-mono)", color: "var(--mem)" } }}
+                    />
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                      {formatBytes(telemetry.memoryUsedBytes, 1)} / {formatBytes(telemetry.memoryTotalBytes, 0)} ·{" "}
+                      {t.detail.swapLabel} {formatBytes(telemetry.swapUsedBytes, 1)}
+                    </div>
+                  </Card>
+                </Col>
+
+                <Col xs={12} md={6}>
+                  <Card size="small" style={{ background: "var(--surface)", borderColor: "var(--line)" }}>
+                    <Statistic
+                      title={<Space size={6}><HardDrive size={13} color="#0ea5e9" /> {t.detail.diskTile}</Space>}
+                      value={`${formatBytes(telemetry.diskIoBytesPerSec, 1)}/s`}
+                      styles={{ content: { fontSize: 20, fontFamily: "var(--font-mono)" } }}
+                    />
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>{t.detail.diskSub}</div>
+                  </Card>
+                </Col>
+              </Row>
+
+              {/* REAL Live Rolling Macro Pressure Trend (Zero Hardcoded Dummy Numbers!) */}
+              <Card
+                size="small"
+                style={{ background: "var(--surface)", borderColor: "var(--line)" }}
+                title={
+                  <Space size={7}>
+                    <Activity size={14} color={scCol} />
+                    <span>{t.detail.trendTitle}</span>
+                    <Tag className="mono" style={{ fontSize: 10.5, marginInlineEnd: 0 }}>
+                      {macroPoints.length} {isZh ? "次实测" : "samples"}
+                    </Tag>
+                  </Space>
+                }
+                extra={
+                  <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                    {telemetry.capabilities.os} / {telemetry.capabilities.arch} · {telemetry.capabilities.tempSource}
+                  </span>
+                }
+              >
+                <TrendSparkline points={macroPoints} color={scCol} height={84} />
+              </Card>
+
+              {/* Master-Detail App Inspector */}
+              <AppInspector
+                telemetry={telemetry}
+                settings={settings}
+                selectedAppId={selectedAppId}
+                onSelectApp={onSelectAppId}
+                onPauseFamily={async (id) => {
+                  await onPauseFamily(id);
+                  showToast(t.toast.paused);
+                }}
+                onResumeFamily={async (id) => {
+                  await onResumeFamily(id);
+                  showToast(t.toast.resumed);
+                }}
+                onTerminatePid={async (pid) => {
+                  await onTerminatePid(pid);
+                  showToast(t.toast.terminated);
+                }}
+                onAskAiAboutApp={async (familyId) => {
+                  onChangeDetailTab("ai");
+                  autoRanAiRef.current = true;
+                  await onRunDiagnosis({ focusAppId: familyId });
+                }}
+                onRecordUiAction={(act, det) => logClick(act, det)}
+              />
+            </>
+          )}
+
+          {detailTab === "snapshots" && (
+            <SnapshotTimeline
+              snapshots={snapshots}
+              stats={stats}
+              diff={diff}
+              autoSnapshotMinutes={settings.autoSnapshotMinutes}
+              maxRetentionDays={settings.maxRetentionDays}
+              onChangeFrequency={handleQuickFreq}
+              onChangeRetentionDays={handleQuickRetention}
+              onCompare={onCompareSnapshots}
+              onCleanupOlderThan={async (days) => {
+                const removed = await onCleanupOlderThan(days);
+                showToast(t.toast.cleanedToast(days, removed));
+              }}
+              onClearAll={async () => {
+                const removed = await onClearAllSnapshots();
+                showToast(t.toast.clearedAllToast(removed));
+              }}
+              onSendDiffToAi={async (baseId, targetId) => {
+                onChangeDetailTab("ai");
+                autoRanAiRef.current = true;
+                await onRunDiagnosis({ baseId, targetId });
+              }}
+              onRecordUiAction={(act, det) => logClick(act, det)}
+            />
+          )}
+
+          {detailTab === "ai" && (
+            <AiDiagnosticsView
+              settings={settings}
+              resolvedTheme={resolvedTheme}
+              diagnosis={diagnosis}
+              loading={aiLoading}
+              focusAppId={selectedAppId || null}
+              onRunDiagnosis={() => onRunDiagnosis({ focusAppId: selectedAppId })}
+              onGoSettings={() => onChangeDetailTab("settings")}
+              onRecordUiAction={(act, det) => logClick(act, det)}
+              onExecuteAction={async (actionType, familyId, pid) => {
+                if (actionType === "pause" && familyId) {
+                  await onPauseFamily(familyId);
+                  showToast(t.toast.paused);
+                } else if (pid) {
+                  await onTerminatePid(pid);
+                  showToast(t.toast.terminated);
+                } else if (familyId) {
+                  onSelectAppId(familyId);
+                  onChangeDetailTab("macro");
+                }
               }}
             />
-          </>
-        )}
+          )}
 
-        {detailTab === "snapshots" && (
-          <SnapshotTimeline
-            snapshots={snapshots}
-            stats={stats}
-            diff={diff}
-            autoSnapshotMinutes={settings.autoSnapshotMinutes}
-            maxRetentionDays={settings.maxRetentionDays}
-            onChangeFrequency={handleQuickFreq}
-            onChangeRetentionDays={handleQuickRetention}
-            onCompare={onCompareSnapshots}
-            onCleanupOlderThan={async (days) => {
-              const removed = await onCleanupOlderThan(days);
-              showToast(t.toast.cleanedToast(days, removed));
-            }}
-            onClearAll={async () => {
-              const removed = await onClearAllSnapshots();
-              showToast(t.toast.clearedAllToast(removed));
-            }}
-            onSendDiffToAi={async (baseId, targetId) => {
-              onChangeDetailTab("ai");
-              await onRunDiagnosis({ baseId, targetId });
-            }}
-          />
-        )}
+          {detailTab === "settings" && (
+            <SettingsView
+              settings={settings}
+              snapshotStats={stats}
+              logs={logs}
+              logStats={logStats}
+              osLabel={`${telemetry.capabilities.os} (${telemetry.capabilities.arch})`}
+              tempSource={telemetry.capabilities.tempSource}
+              onSaveSettings={async (input) => {
+                setLang(input.language);
+                setUiLang(input.language);
+                setUiTheme(input.theme);
+                await onSaveSettings(input);
+                showToast(t.toast.settingsSaved);
+              }}
+              onCleanup7d={async () => {
+                const removed = await onCleanupOlderThan(7);
+                showToast(t.toast.cleanedToast(7, removed));
+              }}
+              onClearAll={async () => {
+                const removed = await onClearAllSnapshots();
+                showToast(t.toast.clearedAllToast(removed));
+              }}
+              onRefreshLogs={onRefreshLogs}
+              onCleanupLogs7d={async () => {
+                const removed = await onCleanupLogsOlderThan(7);
+                showToast(t.toast.cleanedToast(7, removed));
+              }}
+              onClearAllLogs={async () => {
+                const removed = await onClearAllLogs();
+                showToast(t.toast.clearedAllToast(removed));
+              }}
+            />
+          )}
+        </main>
 
-        {detailTab === "ai" && (
-          <AiDiagnosticsView
-            settings={settings}
-            resolvedTheme={resolvedTheme}
-            diagnosis={diagnosis}
-            loading={aiLoading}
-            focusAppId={selectedAppId || null}
-            onRunDiagnosis={() => onRunDiagnosis({ focusAppId: selectedAppId })}
-            onGoSettings={() => onChangeDetailTab("settings")}
-            onRecordUiAction={(act, det) => logClick(act, det)}
-            onExecuteAction={async (actionType, familyId, pid) => {
-              if (actionType === "pause" && familyId) {
-                await onPauseFamily(familyId);
-                showToast(t.toast.paused);
-              } else if (pid) {
-                await onTerminatePid(pid);
-                showToast(t.toast.terminated);
-              } else if (familyId) {
-                onSelectAppId(familyId);
-                onChangeDetailTab("macro");
-              }
-            }}
-          />
-        )}
-
-        {detailTab === "settings" && (
-          <SettingsView
-            settings={settings}
-            snapshotStats={stats}
-            logs={logs}
-            logStats={logStats}
-            osLabel={`${telemetry.capabilities.os} (${telemetry.capabilities.arch})`}
-            tempSource={telemetry.capabilities.tempSource}
-            onSaveSettings={async (input) => {
-              setLang(input.language);
-              setUiLang(input.language);
-              setUiTheme(input.theme);
-              await onSaveSettings(input);
-              showToast(t.toast.settingsSaved);
-            }}
-            onCleanup7d={async () => {
-              const removed = await onCleanupOlderThan(7);
-              showToast(t.toast.cleanedToast(7, removed));
-            }}
-            onClearAll={async () => {
-              const removed = await onClearAllSnapshots();
-              showToast(t.toast.clearedAllToast(removed));
-            }}
-            onRefreshLogs={onRefreshLogs}
-            onCleanupLogs7d={async () => {
-              const removed = await onCleanupLogsOlderThan(7);
-              showToast(t.toast.cleanedToast(7, removed));
-            }}
-            onClearAllLogs={async () => {
-              const removed = await onClearAllLogs();
-              showToast(t.toast.clearedAllToast(removed));
-            }}
-          />
-        )}
-      </main>
-
-      {toastMsg && <div className="toast-banner">{toastMsg}</div>}
-    </div>
+        {toastMsg && <div className="toast-banner">{toastMsg}</div>}
+      </div>
+    </ConfigProvider>
   );
 };
 
@@ -703,7 +776,6 @@ export const App: React.FC = () => {
       await Promise.all([refreshSnapshots(), refreshLogs(null)]);
     })();
 
-    // Subscribe to native Tauri IPC events when running inside desktop .app
     if (api.isNativeDesktop()) {
       (async () => {
         try {
@@ -723,7 +795,7 @@ export const App: React.FC = () => {
             if (alive && ev.payload) setSettings(ev.payload);
           });
           unlistenLogs = await listen("logs-updated", () => {
-            if (alive) void refreshLogs(null);
+            if (alive) void refreshLogs();
           });
         } catch {
           // ignore in non-tauri environment
@@ -776,16 +848,16 @@ export const App: React.FC = () => {
         onSaveSettings={async (input) => {
           const updated = await api.saveSettings(input);
           setSettings(updated);
-          await Promise.all([refreshSnapshots(), refreshLogs(null)]);
+          await Promise.all([refreshSnapshots(), refreshLogs()]);
         }}
         onCleanupOlderThan={async (days) => {
           const removed = await api.cleanupSnapshotsOlderThan(days);
-          await Promise.all([refreshSnapshots(), refreshLogs(null)]);
+          await Promise.all([refreshSnapshots(), refreshLogs()]);
           return removed;
         }}
         onClearAllSnapshots={async () => {
           const removed = await api.clearAllSnapshots();
-          await Promise.all([refreshSnapshots(), refreshLogs(null)]);
+          await Promise.all([refreshSnapshots(), refreshLogs()]);
           return removed;
         }}
         onRefreshLogs={async (levelFilter) => {

@@ -514,6 +514,17 @@ impl HubState {
         );
         outcome
     }
+
+    pub fn reveal_app_path(&self, path: &str) -> ActionOutcome {
+        let outcome = platform::reveal_app_path(path);
+        self.log_event(
+            if outcome.ok { "action" } else { "warn" },
+            "ui_click",
+            format!("Reveal app path -> {}", outcome.message),
+            Some(path.to_string()),
+        );
+        outcome
+    }
 }
 
 fn snapshot_from_telemetry(t: &MacroTelemetry, trigger_kind: &str) -> ResourceSnapshot {

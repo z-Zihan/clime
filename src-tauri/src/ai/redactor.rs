@@ -147,6 +147,7 @@ pub fn build_snapshot_diff_payload(base: &ResourceSnapshot, target: &ResourceSna
         summary_en: String::new(),
         allocations: vec![],
         total_app_count: target.top_apps.len(),
+        macro_trend: vec![],
         apps: target.top_apps.clone(),
         capabilities: crate::models::PlatformCapabilities {
             os: std::env::consts::OS.into(),

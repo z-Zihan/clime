@@ -148,3 +148,18 @@ pub fn invalidate_macos_popover_shadow(win: &tauri::WebviewWindow) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn invalidate_macos_popover_shadow(_win: &tauri::WebviewWindow) {}
+
+pub fn reveal_app_path(path: &str) -> ActionOutcome {
+    #[cfg(target_os = "macos")]
+    return macos::reveal_path(path);
+    #[cfg(target_os = "windows")]
+    return windows::reveal_path(path);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = path;
+        ActionOutcome {
+            ok: false,
+            message: "Unsupported platform".into(),
+        }
+    }
+}

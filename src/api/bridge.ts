@@ -140,6 +140,7 @@ function createMockTelemetry(): MacroTelemetry {
       { name: "Headroom", pct: 18, color: "rgba(34,197,94,0.48)", familyId: null },
     ],
     totalAppCount: 5,
+    macroTrend: [24, 31, 45, 58, 66, 74, 79, 82],
     capabilities: {
       os: isWin ? "windows" : "macos",
       arch: "arm64",
@@ -725,6 +726,11 @@ export const api = {
       app.children = app.children.filter((c) => c.pid !== pid);
     }
     return { ok: true, message: `已精准结束进程 PID ${pid}` };
+  },
+
+  async revealAppPath(path: string): Promise<ActionOutcome> {
+    if (isTauriRuntime()) return tauriInvoke("reveal_app_path_cmd", { path });
+    return { ok: true, message: `已在访达中定位「${path}」` };
   },
 
   _resetMockForTests() {

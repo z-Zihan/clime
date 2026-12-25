@@ -12,9 +12,22 @@ const PROTECTED_NAMES: &[&str] = &[
     "Finder",
     "Dock",
     "SystemUIServer",
+    "ControlCenter",
     "coreaudiod",
     "mds",
     "mds_stores",
+    "accountsd",
+    "trustd",
+    "securityd",
+    "cfprefsd",
+    "distnoted",
+    "lsd",
+    "opendirectoryd",
+    "coreduetd",
+    "spotlightknowledged",
+    "runningboardd",
+    "dasd",
+    "nsurlsessiond",
     "clime",
 ];
 
@@ -97,8 +110,14 @@ pub fn collect_raw_sample(sys: &System, components: &Components) -> RawSystemSam
         };
         let pid_u32 = pid.as_u32();
         let ppid_u32 = p.parent().map(Pid::as_u32).unwrap_or(0);
+        let my_uid = unsafe { libc::geteuid() };
+        let is_root_owned = p
+            .user_id()
+            .map(|uid| uid.to_string().parse::<u32>().ok().map(|u| u != my_uid && u == 0).unwrap_or(false))
+            .unwrap_or(false);
         let is_protected = pid_u32 <= 1
             || pid_u32 == std::process::id()
+            || is_root_owned
             || PROTECTED_NAMES.iter().any(|n| n.eq_ignore_ascii_case(&name));
 
         proc_map.insert(
@@ -193,6 +212,29 @@ fn send_signal(pid: u32, sig: libc::c_int, ok_msg: &str) -> ActionOutcome {
                 std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
             ),
         }
+    }
+}
+
+pub fn reveal_path(path: &str) -> ActionOutcome {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || !std::path::Path::new(trimmed).exists() {
+        return ActionOutcome {
+            ok: false,
+            message: "未找到该应用的可定位本地路径".into(),
+        };
+    }
+    let ok = std::process::Command::new("open")
+        .arg("-R")
+        .arg(trimmed)
+        .spawn()
+        .is_ok();
+    ActionOutcome {
+        ok,
+        message: if ok {
+            format!("已在访达中定位「{trimmed}」")
+        } else {
+            "打开访达失败".into()
+        },
     }
 }
 
